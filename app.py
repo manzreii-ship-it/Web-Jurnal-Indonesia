@@ -50,9 +50,10 @@ engine = get_engine(DB_URL)
 # All remote providers are accessed through a retrying client. This handles
 # temporary 429/5xx/network errors without silently advancing sync checkpoints.
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "JurnalScope/4.3 (+public academic metadata harvester)"})
+SESSION.headers.update({"User-Agent": "JurnalScope/4.4 (+public academic metadata harvester)"})
 
 def get_with_retry(url, *, params=None, headers=None, timeout=40, attempts=4):
+    """GET with bounded backoff; include upstream status/body in actionable errors."""
     last_error = None
     for attempt in range(attempts):
         try:
@@ -61,12 +62,19 @@ def get_with_retry(url, *, params=None, headers=None, timeout=40, attempts=4):
                 retry_after = response.headers.get("Retry-After")
                 try:
                     wait = min(30, max(1, int(retry_after))) if retry_after else min(20, 2 ** attempt)
-                except ValueError:
+                except (TypeError, ValueError):
                     wait = min(20, 2 ** attempt)
+                last_error = RuntimeError(
+                    f"HTTP {response.status_code} dari {response.url}: "
+                    f"{_clean_text(response.text)[:500]}"
+                )
                 if attempt < attempts - 1:
                     time.sleep(wait)
                     continue
-            response.raise_for_status()
+                break
+            if response.status_code >= 400:
+                body = _clean_text(response.text)[:500]
+                raise RuntimeError(f"HTTP {response.status_code} dari {response.url}: {body}")
             return response
         except requests.RequestException as exc:
             last_error = exc
@@ -235,31 +243,69 @@ def save_article(record):
                 VALUES (:doi,:title,:authors,:publication_year,:journal,:issn,:publisher,:abstract,:article_url,:source,:indexed_at)"""), values)
 
 def crossref_records(issn, max_records, mailto):
-    # Database stores normalized ISSNs without punctuation; Crossref requires
-    # the canonical hyphenated ISSN format in its exact-match filter.
-    crossref_issn = format_crossref_issn(issn)
-    headers = {"User-Agent": f"JurnalScope/4.3 (mailto:{mailto})"} if mailto else {"User-Agent": "JurnalScope/4.3"}
-    state_key = "crossref_cursor_" + crossref_issn.replace("-", "")
+    """Fetch journal works through Crossref's journal/ISSN endpoint.
+
+    Crossref documents /journals/{issn}/works as the direct route for a
+    journal. A /works filter fallback is retained for ISSNs not resolvable
+    through the journal endpoint. Cursor state is versioned so older cursor
+    values from the previous query shape are never reused accidentally.
+    """
+    normalized = normalize_issn(issn)
+    crossref_issn = format_crossref_issn(normalized)
+    if int(max_records) <= 0:
+        return 0
+    headers = {"User-Agent": f"JurnalScope/4.4 (mailto:{mailto})" if mailto else "JurnalScope/4.4 (academic metadata harvester)"}
+    state_key = "crossref_v2_cursor_" + normalized
     cursor = get_sync_state(state_key, "*")
     if cursor == "DONE":
         return 0
+
+    journal_url = f"https://api.crossref.org/journals/{normalized}/works"
+    fallback_url = "https://api.crossref.org/works"
     processed = 0
-    url = "https://api.crossref.org/works"
-    while processed < max_records:
-        batch = min(1000, max_records - processed)
-        params = {"filter": f"issn:{crossref_issn},type:journal-article", "rows": batch,
-                  "cursor": cursor, "select": "DOI,title,author,published,container-title,ISSN,publisher,abstract,URL"}
-        response = get_with_retry(url, params=params, headers=headers, timeout=45)
-        payload = response.json().get("message", {})
-        items = payload.get("items", [])
+    use_fallback = get_sync_state("crossref_v2_mode_" + normalized, "journal") == "works_filter"
+
+    while processed < int(max_records):
+        batch = min(1000, int(max_records) - processed)
+        params = {
+            "rows": batch,
+            "cursor": cursor,
+            "filter": "type:journal-article",
+            "select": "DOI,title,author,published,published-print,published-online,created,container-title,ISSN,publisher,abstract,URL,type",
+        }
+        if mailto:
+            params["mailto"] = mailto
+        url = fallback_url if use_fallback else journal_url
+        request_params = dict(params)
+        if use_fallback:
+            request_params["filter"] = f"issn:{crossref_issn},type:journal-article"
+        try:
+            response = get_with_retry(url, params=request_params, headers=headers, timeout=60, attempts=4)
+        except RuntimeError as exc:
+            # Switch only once to the documented works filter. If that also
+            # fails, preserve cursor and report the real upstream error.
+            if not use_fallback:
+                use_fallback = True
+                set_sync_state("crossref_v2_mode_" + normalized, "works_filter")
+                continue
+            raise RuntimeError(f"Crossref gagal untuk ISSN {crossref_issn}. {exc}") from exc
+
+        try:
+            payload = response.json().get("message", {})
+        except (ValueError, AttributeError) as exc:
+            raise RuntimeError(f"Crossref mengirim respons JSON tidak valid untuk ISSN {crossref_issn}.") from exc
+        items = payload.get("items", []) or []
         if not items:
             set_sync_state(state_key, "DONE")
             break
+
         for item in items:
             title = (item.get("title") or [""])[0]
             journal = (item.get("container-title") or [""])[0]
-            authors = "; ".join(" ".join(x for x in [a.get("given"), a.get("family")] if x)
-                                for a in item.get("author", []))
+            authors = "; ".join(
+                " ".join(x for x in [author.get("given"), author.get("family")] if x)
+                for author in (item.get("author") or [])
+            )
             date_parts = []
             for date_key in ("published", "published-print", "published-online", "created"):
                 candidate = (item.get(date_key) or {}).get("date-parts") or []
@@ -267,66 +313,103 @@ def crossref_records(issn, max_records, mailto):
                     date_parts = candidate[0]
                     break
             year = date_parts[0] if date_parts else None
-            abstract = re.sub("<[^>]+>", " ", item.get("abstract") or "")
-            save_article({"doi": item.get("DOI"), "title": title, "authors": authors,
-                          "publication_year": year, "journal": journal,
-                          "issn": (item.get("ISSN") or [crossref_issn])[0], "publisher": item.get("publisher"),
-                          "abstract": abstract, "article_url": item.get("URL"), "source": "Crossref"})
+            try:
+                year = int(year) if year is not None else None
+            except (TypeError, ValueError):
+                year = None
+            abstract = re.sub(r"<[^>]+>", " ", item.get("abstract") or "")
+            item_issn = (item.get("ISSN") or [crossref_issn])[0]
+            save_article({
+                "doi": item.get("DOI"), "title": title, "authors": authors,
+                "publication_year": year, "journal": journal, "issn": item_issn,
+                "publisher": item.get("publisher"), "abstract": abstract,
+                "article_url": item.get("URL"), "source": "Crossref",
+            })
             processed += 1
-            if processed >= max_records:
+            if processed >= int(max_records):
                 break
+
         next_cursor = payload.get("next-cursor")
         if not next_cursor or len(items) < batch:
             set_sync_state(state_key, "DONE")
             break
         cursor = next_cursor
         set_sync_state(state_key, cursor)
-        time.sleep(0.2)
+        time.sleep(1.0)  # be polite to the public Crossref API
     return processed
 
 def oai_records(endpoint, max_records):
-    endpoint = endpoint.strip()
-    if not endpoint.startswith("https://"):
-        raise ValueError("Endpoint OAI harus menggunakan HTTPS.")
+    endpoint = (endpoint or "").strip()
+    if not endpoint.startswith(("https://", "http://")):
+        raise ValueError("Endpoint OAI-PMH tidak valid: harus diawali http:// atau https://.")
+    if int(max_records) <= 0:
+        return 0
+    headers = {"User-Agent": "JurnalScope/4.4 (public OAI-PMH metadata harvester)"}
+
+    # Preflight the endpoint so unsupported repositories fail with a useful
+    # message instead of a confusing XML parsing error during harvesting.
+    formats_response = get_with_retry(endpoint, params={"verb": "ListMetadataFormats"},
+                                      timeout=45, headers=headers)
+    try:
+        formats_root = ET.fromstring(formats_response.content)
+    except ET.ParseError as exc:
+        raise RuntimeError(f"Endpoint OAI-PMH tidak mengirim XML valid: {exc}") from exc
+    ns = {"oai": "http://www.openarchives.org/OAI/2.0/", "dc": "http://purl.org/dc/elements/1.1/"}
+    formats_error = formats_root.find("oai:error", ns)
+    if formats_error is not None:
+        raise ValueError(f"OAI-PMH {formats_error.attrib.get('code')}: {formats_error.text or 'endpoint menolak ListMetadataFormats'}")
+    available = [node.findtext("oai:metadataPrefix", default="", namespaces=ns)
+                 for node in formats_root.findall(".//oai:metadataFormat", ns)]
+    if "oai_dc" not in available:
+        offered = ", ".join(x for x in available if x) or "tidak terdeteksi"
+        raise ValueError(f"Repositori tidak menyediakan metadataPrefix oai_dc. Format tersedia: {offered}.")
+
     token = None
     processed = 0
-    while processed < max_records:
+    while processed < int(max_records):
         params = {"verb": "ListRecords", "metadataPrefix": "oai_dc"} if not token else {"verb": "ListRecords", "resumptionToken": token}
-        response = get_with_retry(endpoint, params=params, timeout=45,
-                                  headers={"User-Agent": "JurnalScope/4.3 (public OAI-PMH metadata harvester)"})
+        response = get_with_retry(endpoint, params=params, timeout=60, headers=headers)
         try:
             root = ET.fromstring(response.content)
         except ET.ParseError as exc:
-            raise RuntimeError(f"Respons OAI-PMH bukan XML yang valid: {exc}") from exc
-        ns = {"oai": "http://www.openarchives.org/OAI/2.0/", "dc": "http://purl.org/dc/elements/1.1/"}
+            raise RuntimeError(f"Respons ListRecords bukan XML valid: {exc}") from exc
         error = root.find("oai:error", ns)
         if error is not None:
-            raise ValueError(f"OAI-PMH: {error.attrib.get('code')}: {error.text}")
-        for rec in root.findall(".//oai:record", ns):
+            code = error.attrib.get("code", "unknown")
+            if code == "noRecordsMatch":
+                break
+            raise ValueError(f"OAI-PMH {code}: {error.text or 'permintaan ditolak'}")
+        records = root.findall(".//oai:record", ns)
+        if not records and not root.find(".//oai:resumptionToken", ns):
+            break
+        for rec in records:
             dc = rec.find("oai:metadata/dc:dc", ns)
             if dc is None:
                 continue
             def vals(tag):
-                return [x.text.strip() for x in dc.findall(f"dc:{tag}", ns) if x.text]
-            titles, creators, dates, ids, sources, desc, types = (vals(x) for x in ["title","creator","date","identifier","source","description","type"])
+                return [x.text.strip() for x in dc.findall(f"dc:{tag}", ns) if x.text and x.text.strip()]
+            titles, creators, dates, ids, sources, desc = (vals(x) for x in ["title", "creator", "date", "identifier", "source", "description"])
             year_match = re.search(r"(19|20)\d{2}", " ".join(dates))
             doi_match = next((x for x in ids if "doi.org/" in x.lower() or x.lower().startswith("10.")), "")
+            doi_value = re.sub(r"^https?://(dx\.)?doi\.org/", "", doi_match, flags=re.I)
             url_match = next((x for x in ids if x.startswith("http")), "")
-            save_article({"doi": doi_match.replace("https://doi.org/","").replace("http://doi.org/",""),
-                          "title": titles[0] if titles else "", "authors": "; ".join(creators),
-                          "publication_year": int(year_match.group(0)) if year_match else None,
-                          "journal": sources[0] if sources else "", "issn": "",
-                          "publisher": "", "abstract": " ".join(desc), "article_url": url_match,
-                          "source": "OAI-PMH"})
+            save_article({
+                "doi": doi_value, "title": titles[0] if titles else "",
+                "authors": "; ".join(creators),
+                "publication_year": int(year_match.group(0)) if year_match else None,
+                "journal": sources[0] if sources else "", "issn": "", "publisher": "",
+                "abstract": " ".join(desc), "article_url": url_match, "source": "OAI-PMH",
+            })
             processed += 1
-            if processed >= max_records:
+            if processed >= int(max_records):
                 break
         token_el = root.find(".//oai:resumptionToken", ns)
         token = token_el.text.strip() if token_el is not None and token_el.text else None
-        if not token or processed >= max_records:
+        if not token or processed >= int(max_records):
             break
-        time.sleep(0.2)
+        time.sleep(0.5)
     return processed
+
 
 GARUDA_BASE = "https://garuda.kemdiktisaintek.go.id"
 
@@ -849,13 +932,17 @@ with tab_ingest:
         labels = {f"{r.journal_title} (ID {r.id})": int(r.id) for r in sources.itertuples()}
         selected = st.selectbox("Pilih jurnal", list(labels.keys()))
         chosen = sources[sources["id"] == labels[selected]].iloc[0]
-        max_records = st.select_slider("Batas artikel per proses", options=[100,250,500,1000,2000], value=500)
+        max_records = st.select_slider("Batas artikel per proses", options=[50,100,250,500,1000,1500,2000,2500], value=500)
         mailto = st.text_input("Email untuk identifikasi Crossref (opsional)", placeholder="email-kontak@example.com")
         crossref_issns = []
         for candidate in (chosen.get("issn"), chosen.get("eissn")):
             normalized = normalize_issn(candidate or "")
             if normalized and normalized not in crossref_issns:
                 crossref_issns.append(normalized)
+        if crossref_issns:
+            st.caption("ISSN yang akan dicoba: " + ", ".join(format_crossref_issn(x) for x in crossref_issns))
+        else:
+            st.warning("Jurnal ini belum memiliki ISSN/E-ISSN valid, sehingga Crossref tidak bisa dicari berdasarkan jurnal.")
         run_crossref = st.button("Ambil dari Crossref", disabled=not bool(crossref_issns))
         run_oai = st.button("Ambil dari OAI-PMH", disabled=not bool(chosen["oai_endpoint"]))
         if run_crossref:
@@ -869,6 +956,7 @@ with tab_ingest:
                 st.rerun()
             except Exception as e:
                 st.error(f"Gagal mengambil Crossref: {e}")
+                st.info("Data yang sudah tersimpan tetap aman. Periksa ISSN/E-ISSN atau coba lagi nanti jika Crossref sedang mengalami gangguan.")
         if run_oai:
             try:
                 with st.spinner("Mengambil metadata OAI-PMH..."):
