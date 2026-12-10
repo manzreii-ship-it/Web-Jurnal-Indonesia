@@ -217,11 +217,17 @@ def normalize_issn(value):
     return re.sub(r"[^0-9Xx]", "", value).upper()
 
 def format_crossref_issn(value):
-    """Crossref's ISSN filter expects the canonical 4-4 form (e.g. 1234-567X)."""
+    """Return a checksum-valid ISSN in Crossref's canonical 4-4 format."""
     normalized = normalize_issn(value)
-    if len(normalized) == 8:
-        return normalized[:4] + "-" + normalized[4:]
-    raise ValueError(f"ISSN tidak valid untuk Crossref: {value!r}")
+    if len(normalized) != 8:
+        raise ValueError(f"ISSN tidak valid untuk Crossref: {value!r}")
+    # Reject placeholders and mistyped values before they reach Crossref.
+    total = sum((8 - i) * int(ch) for i, ch in enumerate(normalized[:7]))
+    check = (11 - (total % 11)) % 11
+    expected = "X" if check == 10 else str(check)
+    if normalized[7] != expected:
+        raise ValueError(f"Checksum ISSN tidak valid: {normalized[:4]}-{normalized[4:]}")
+    return normalized[:4] + "-" + normalized[4:]
 
 def save_article(record):
     raw_doi = record.get("doi")
@@ -283,7 +289,7 @@ def crossref_records(issn, max_records, mailto):
     if cursor == "DONE":
         return 0
 
-    journal_url = f"https://api.crossref.org/journals/{normalized}/works"
+    journal_url = f"https://api.crossref.org/journals/{crossref_issn}/works"
     fallback_url = "https://api.crossref.org/works"
     processed = 0
     use_fallback = get_sync_state("crossref_v2_mode_" + normalized, "journal") == "works_filter"
@@ -684,10 +690,18 @@ def harvest_catalog_crossref_batch(journal_limit=3, records_per_journal=100, mai
         for candidate in (row.issn, row.eissn):
             normalized = normalize_issn(candidate or "")
             if len(normalized) == 8 and normalized not in ids:
+                try:
+                    format_crossref_issn(normalized)
+                except ValueError:
+                    continue
                 ids.append(normalized)
         per_issn = max(1, int(records_per_journal) // max(1, len(ids)))
         for issn_value in ids:
-            record_count += crossref_records(issn_value, per_issn, mailto)
+            try:
+                record_count += crossref_records(issn_value, per_issn, mailto)
+            except Exception as exc:
+                # Keep the batch moving; preserve a concise per-journal diagnostic.
+                set_sync_state(f"crossref_auto_error_{row.id}_{issn_value}", str(exc)[:500])
         set_sync_state("crossref_auto_last_journal_id", row.id)
         journal_count += 1
     return {"journals": journal_count, "records": record_count, "done": False}
@@ -971,11 +985,15 @@ with tab_ingest:
         for candidate in (chosen.get("issn"), chosen.get("eissn")):
             normalized = normalize_issn(candidate or "")
             if normalized and normalized not in crossref_issns:
+                try:
+                    format_crossref_issn(normalized)
+                except ValueError:
+                    continue
                 crossref_issns.append(normalized)
         if crossref_issns:
             st.caption("ISSN yang akan dicoba: " + ", ".join(format_crossref_issn(x) for x in crossref_issns))
         else:
-            st.warning("Jurnal ini belum memiliki ISSN/E-ISSN valid, sehingga Crossref tidak bisa dicari berdasarkan jurnal.")
+            st.warning("ISSN/E-ISSN jurnal ini kosong atau checksum-nya tidak valid. Periksa data katalog sebelum mengambil dari Crossref.")
         run_crossref = st.button("Ambil dari Crossref", disabled=not bool(crossref_issns))
         run_oai = st.button("Ambil dari OAI-PMH", disabled=not bool(chosen["oai_endpoint"]))
         if run_crossref:
