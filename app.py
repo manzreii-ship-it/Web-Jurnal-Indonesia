@@ -15,13 +15,54 @@ st.set_page_config(page_title="JurnalScope V4", page_icon="📚", layout="wide")
 
 st.markdown("""
 <style>
-.stApp {background:#f4f7fb}
-.block-container {max-width:1200px;padding-top:1.5rem}
-.hero {padding:1.4rem 1.6rem;border-radius:18px;background:linear-gradient(120deg,#102a43,#087e8b);color:white;margin-bottom:1rem}
-.hero h1 {margin:0;color:white}
-.hero p {margin:.35rem 0 0;color:#e4f4f5}
-.card {background:white;border:1px solid #e4eaf1;border-radius:14px;padding:1rem}
-.small {color:#61758a;font-size:.9rem}
+/* Paksa palet terang agar teks tidak ikut menjadi putih/transparan
+   ketika aplikasi dibuka dari browser dengan preferensi dark mode. */
+:root { color-scheme: light; }
+html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {
+    background: #f4f7fb !important;
+    color: #172b4d !important;
+}
+[data-testid="stHeader"] { background: rgba(244,247,251,.96) !important; }
+.block-container { max-width:1200px; padding-top:1.5rem; }
+.hero { padding:1.4rem 1.6rem; border-radius:18px;
+        background:linear-gradient(120deg,#102a43,#087e8b);
+        color:#ffffff !important; margin-bottom:1rem; }
+.hero h1, .hero p { color:#ffffff !important; opacity:1 !important; }
+.hero h1 { margin:0; }
+.hero p { margin:.35rem 0 0; color:#e4f4f5 !important; }
+.card { background:#ffffff; border:1px solid #e4eaf1; border-radius:14px; padding:1rem; }
+.small { color:#52677f !important; font-size:.9rem; }
+/* Semua teks umum, judul, label, tab, caption, dan metric */
+[data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
+[data-testid="stMarkdownContainer"] li, [data-testid="stCaptionContainer"],
+[data-testid="stMetricLabel"], [data-testid="stMetricValue"],
+[data-testid="stWidgetLabel"], [data-testid="stWidgetLabel"] p,
+.stText, label, .stSelectbox, .stNumberInput, [role="tab"] {
+    color:#172b4d !important; opacity:1 !important;
+}
+h1, h2, h3, h4, h5, h6 { color:#17324f !important; opacity:1 !important; }
+/* Field dibuat terang dengan tulisan gelap, bukan kotak gelap bertulisan samar */
+input, textarea, [data-baseweb="select"] > div,
+[data-baseweb="input"] > div, [data-baseweb="textarea"] > div {
+    background-color:#ffffff !important; color:#172b4d !important;
+    -webkit-text-fill-color:#172b4d !important; opacity:1 !important;
+    border-color:#cbd5e1 !important;
+}
+input::placeholder, textarea::placeholder { color:#64748b !important; opacity:1 !important; }
+[data-baseweb="select"] *, [data-baseweb="input"] *, [data-baseweb="textarea"] * {
+    color:#172b4d !important; -webkit-text-fill-color:#172b4d !important;
+}
+[data-testid="stTabs"] [data-baseweb="tab-list"] { gap:.4rem; }
+[data-testid="stTabs"] [data-baseweb="tab"] { color:#334e68 !important; opacity:1 !important; }
+[data-testid="stTabs"] [aria-selected="true"] { color:#b4233c !important; }
+[data-testid="stDataFrame"], [data-testid="stTable"] { background:#ffffff !important; }
+[data-testid="stAlert"] p { color:#243b53 !important; }
+.stButton button, .stDownloadButton button { opacity:1 !important; }
+@media (max-width: 640px) {
+    .block-container { padding-left:1rem; padding-right:1rem; padding-top:1rem; }
+    .hero { padding:1.1rem; }
+    .hero h1 { font-size:1.55rem; }
+}
 </style>
 """, unsafe_allow_html=True)
 
