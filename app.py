@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 import requests
+from bs4 import BeautifulSoup
 import streamlit as st
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
@@ -118,6 +119,28 @@ def init_db():
             """))
 
 init_db()
+
+# Extend the journal catalog without deleting records from older deployments.
+def migrate_journal_sources():
+    additions = {
+        "eissn": "TEXT",
+        "publisher": "TEXT",
+        "subject": "TEXT",
+        "journal_url": "TEXT",
+        "garuda_id": "TEXT",
+        "catalog_source": "TEXT",
+        "updated_at": "TEXT",
+    }
+    with engine.begin() as conn:
+        existing = {row[1] for row in conn.execute(text("PRAGMA table_info(journal_sources)"))} if engine.dialect.name == "sqlite" else {
+            row[0] for row in conn.execute(text("SELECT column_name FROM information_schema.columns WHERE table_name='journal_sources' AND table_schema=current_schema()"))
+        }
+        for col, typ in additions.items():
+            if col not in existing:
+                conn.execute(text(f"ALTER TABLE journal_sources ADD COLUMN {col} {typ}"))
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_journal_sources_garuda_id ON journal_sources(garuda_id)"))
+
+migrate_journal_sources()
 
 def normalize_issn(value):
     return re.sub(r"[^0-9Xx]", "", value or "").upper()
@@ -236,6 +259,99 @@ def oai_records(endpoint, max_records):
         time.sleep(0.2)
     return processed
 
+GARUDA_BASE = "https://garuda.kemdiktisaintek.go.id"
+
+
+def _clean_text(value):
+    return re.sub(r"\s+", " ", value or "").strip()
+
+
+def parse_garuda_journal_page(html):
+    """Parse one public GARUDA journal directory page into conservative metadata rows."""
+    soup = BeautifulSoup(html, "html.parser")
+    rows = []
+    seen = set()
+    for link in soup.select('a[href*="/journal/view/"]'):
+        href = link.get("href", "")
+        match = re.search(r"/journal/view/(\d+)", href)
+        title = _clean_text(link.get_text(" ", strip=True)).strip('"\' ')
+        if not match or not title or title.lower() in {"image: cover", "cover"}:
+            continue
+        gid = match.group(1)
+        if gid in seen:
+            continue
+        seen.add(gid)
+        card = link
+        card_text = ""
+        for _ in range(6):
+            if card.parent is None:
+                break
+            card = card.parent
+            card_text = _clean_text(card.get_text(" ", strip=True))
+            if "ISSN" in card_text.upper() and ("EISSN" in card_text.upper() or "PUBLISHER" in card_text.upper()):
+                break
+        issn_match = re.search(r"ISSN\s*:\s*([0-9Xx-]{8,9}|-)", card_text, re.I)
+        eissn_match = re.search(r"E-?ISSN\s*:\s*([0-9Xx-]{8,9}|-)", card_text, re.I)
+        # The publisher is the link in the same journal card, not guessed from the title.
+        publisher = ""
+        for a in card.select('a[href*="/publisher/view/"]'):
+            publisher = _clean_text(a.get_text(" ", strip=True))
+            if publisher:
+                break
+        subjects = []
+        for a in card.select('a[href*="/subject/"]'):
+            value = _clean_text(a.get_text(" ", strip=True))
+            if value and value not in subjects:
+                subjects.append(value)
+        rows.append({
+            "garuda_id": gid,
+            "journal_title": title,
+            "issn": normalize_issn(issn_match.group(1)) if issn_match and issn_match.group(1) != "-" else None,
+            "eissn": normalize_issn(eissn_match.group(1)) if eissn_match and eissn_match.group(1) != "-" else None,
+            "publisher": publisher,
+            "subject": "; ".join(subjects),
+            "journal_url": requests.compat.urljoin(GARUDA_BASE, href),
+            "catalog_source": "GARUDA",
+        })
+    return rows
+
+
+def import_garuda_pages(start_page=1, page_count=5):
+    """Import a small, throttled page range; user can resume from the next page."""
+    headers = {"User-Agent": "JurnalScope/4.1 (academic metadata catalog; contact via project maintainer)"}
+    inserted = updated = scanned = 0
+    for page_no in range(int(start_page), int(start_page) + int(page_count)):
+        response = requests.get(f"{GARUDA_BASE}/journal", params={"page": page_no}, headers=headers, timeout=35)
+        response.raise_for_status()
+        records = parse_garuda_journal_page(response.text)
+        scanned += len(records)
+        with engine.begin() as conn:
+            for row in records:
+                existing = conn.execute(text("SELECT id FROM journal_sources WHERE garuda_id=:gid"), {"gid": row["garuda_id"]}).first()
+                # Fallback matching helps older rows added manually avoid duplicates.
+                if not existing:
+                    existing = conn.execute(text("""SELECT id FROM journal_sources
+                        WHERE LOWER(journal_title)=LOWER(:title)
+                        AND COALESCE(issn,'')=COALESCE(:issn,'')
+                        LIMIT 1"""), {"title": row["journal_title"], "issn": row["issn"]}).first()
+                values = {**row, "created": datetime.now(timezone.utc).isoformat(), "updated": datetime.now(timezone.utc).isoformat()}
+                if existing:
+                    conn.execute(text("""UPDATE journal_sources SET journal_title=:journal_title,
+                        issn=COALESCE(:issn,issn), eissn=:eissn, publisher=:publisher, subject=:subject,
+                        journal_url=:journal_url, garuda_id=:garuda_id, catalog_source=:catalog_source,
+                        updated_at=:updated, country_note='Indonesia' WHERE id=:id"""), {**values, "id": existing[0]})
+                    updated += 1
+                else:
+                    conn.execute(text("""INSERT INTO journal_sources
+                        (journal_title,issn,eissn,publisher,subject,journal_url,garuda_id,catalog_source,
+                         country_note,created_at,updated_at)
+                        VALUES (:journal_title,:issn,:eissn,:publisher,:subject,:journal_url,:garuda_id,
+                         :catalog_source,'Indonesia',:created,:updated)"""), values)
+                    inserted += 1
+        time.sleep(1.0)
+    return inserted, updated, scanned
+
+
 def query_df(sql, params=None):
     with engine.connect() as conn:
         return pd.read_sql(text(sql), conn, params=params or {})
@@ -287,7 +403,22 @@ with tab_search:
 
 with tab_sources:
     st.subheader("Katalog jurnal Indonesia")
-    st.info("Tambahkan jurnal yang sudah dipastikan berasal dari Indonesia. Gunakan ISSN untuk Crossref dan/atau endpoint OAI-PMH resmi milik jurnal.")
+    st.success("Impor katalog GARUDA tersedia. Data jurnal akan masuk otomatis ke daftar ini, tidak perlu menambahkan satu per satu.")
+    with st.expander("🌐 Impor katalog jurnal dari GARUDA", expanded=True):
+        st.markdown("GARUDA menyediakan direktori jurnal publik. Impor berjalan bertahap dan bisa dilanjutkan dari nomor halaman berikutnya.")
+        g1, g2 = st.columns(2)
+        start_page = g1.number_input("Mulai halaman GARUDA", min_value=1, max_value=4000, value=1, step=1)
+        page_count = g2.selectbox("Jumlah halaman per proses", [1, 2, 5, 10, 20], index=2)
+        st.caption("Setiap halaman berisi sekitar 10 jurnal. Proses dibatasi dan diberi jeda agar tidak membebani server GARUDA.")
+        if st.button("⬇️ Impor jurnal dari GARUDA", type="primary"):
+            try:
+                with st.spinner("Mengambil katalog jurnal GARUDA..."):
+                    added, changed, scanned = import_garuda_pages(int(start_page), int(page_count))
+                st.success(f"Selesai: {scanned:,} entri dibaca · {added:,} jurnal baru · {changed:,} diperbarui. Lanjutkan dari halaman {int(start_page)+int(page_count)}.")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Impor GARUDA gagal: {e}")
+    st.info("Jurnal dari GARUDA diimpor sebagai katalog sumber. ISSN/E-ISSN dipakai untuk pencarian metadata; endpoint OAI-PMH dapat ditambahkan bila tersedia.")
     with st.form("add_source"):
         title = st.text_input("Nama jurnal")
         issn = st.text_input("ISSN (opsional)", placeholder="Contoh: 1234-5678")
@@ -305,7 +436,7 @@ with tab_sources:
                      "oai":oai.strip() or None,"created":datetime.now(timezone.utc).isoformat()})
                 st.success("Jurnal disimpan.")
                 st.rerun()
-    src = query_df("SELECT id,journal_title,issn,oai_endpoint,country_note FROM journal_sources ORDER BY journal_title")
+    src = query_df("SELECT id,journal_title,issn,eissn,publisher,subject,oai_endpoint,journal_url,garuda_id,catalog_source,country_note FROM journal_sources ORDER BY journal_title")
     st.dataframe(src, use_container_width=True, hide_index=True)
     if not src.empty:
         st.download_button("Unduh template/katalog jurnal CSV", src.to_csv(index=False).encode("utf-8-sig"),
@@ -323,12 +454,13 @@ with tab_ingest:
         chosen = sources[sources["id"] == labels[selected]].iloc[0]
         max_records = st.select_slider("Batas artikel per proses", options=[100,250,500,1000,2000], value=500)
         mailto = st.text_input("Email untuk identifikasi Crossref (opsional)", placeholder="email-kontak@example.com")
-        run_crossref = st.button("Ambil dari Crossref", disabled=not bool(chosen["issn"]))
+        crossref_issn = chosen["issn"] or chosen.get("eissn")
+        run_crossref = st.button("Ambil dari Crossref", disabled=not bool(crossref_issn))
         run_oai = st.button("Ambil dari OAI-PMH", disabled=not bool(chosen["oai_endpoint"]))
         if run_crossref:
             try:
                 with st.spinner("Mengambil metadata Crossref..."):
-                    n = crossref_records(chosen["issn"], int(max_records), mailto.strip())
+                    n = crossref_records(crossref_issn, int(max_records), mailto.strip())
                 st.success(f"Selesai. {n:,} rekaman diproses (rekaman tanpa DOI memakai kunci deduplikasi lokal).")
                 st.rerun()
             except Exception as e:
@@ -345,7 +477,7 @@ with tab_ingest:
 with tab_about:
     st.subheader("Cakupan dan batasan")
     st.markdown("""
-- **Fokus:** jurnal Indonesia yang dimasukkan dan diverifikasi ke katalog sumber.
+- **Katalog jurnal:** dapat diimpor bertahap dari direktori publik GARUDA; data katalog menyimpan nama, ISSN/E-ISSN, penerbit, subjek, dan tautan profil jika tersedia.
 - **Crossref:** mengambil metadata artikel berdasarkan ISSN jurnal.
 - **OAI-PMH:** mengambil metadata `oai_dc` dari endpoint resmi jurnal yang menyediakannya.
 - **Dedupikasi:** DOI digunakan sebagai kunci utama; rekaman tanpa DOI memakai sidik metadata sederhana.

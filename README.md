@@ -1,62 +1,45 @@
-# JurnalScope V4 — Database Jurnal Indonesia
+# JurnalScope V4 — Indonesia
 
-JurnalScope V4 mengubah aplikasi dari pencarian langsung menjadi katalog metadata jurnal Indonesia yang disimpan ke database.
+Aplikasi Streamlit untuk mengelola katalog jurnal Indonesia dan metadata artikelnya.
 
-## Fitur
-- Katalog jurnal yang dikurasi (nama jurnal, ISSN, endpoint OAI-PMH).
-- Pengambilan metadata Crossref berdasarkan ISSN jurnal.
-- Pengambilan metadata OAI-PMH `oai_dc` dari endpoint resmi jurnal.
-- Database artikel, deduplikasi DOI, pencarian, filter tahun/nama jurnal.
-- Ekspor hasil ke CSV dan Excel.
-- Pengambilan bertahap dengan batas per proses.
+## Fitur V4
+- Katalog jurnal dapat diimpor bertahap dari direktori publik GARUDA.
+- Metadata katalog: nama jurnal, ISSN, E-ISSN, penerbit, subjek, tautan profil GARUDA.
+- Impor dapat dilanjutkan dengan memilih nomor halaman berikutnya.
+- Deduplikasi berdasarkan ID GARUDA, dengan pencocokan nama + ISSN sebagai fallback.
+- Pencarian artikel lokal dan ekspor CSV/Excel.
+- Pengambilan metadata artikel dari Crossref berdasarkan ISSN/E-ISSN.
+- Pengambilan metadata OAI-PMH dari endpoint HTTPS yang dimasukkan pengguna.
+- Mendukung SQLite untuk uji coba dan PostgreSQL melalui `DATABASE_URL` untuk deployment.
+- Tema Light dan tabel Streamlit tanpa parameter `theme` yang tidak didukung.
 
-## Penting tentang target 100.000+
-Angka 100.000+ adalah target pengumpulan bertahap, bukan data yang otomatis sudah tersedia. Aplikasi tidak mengklaim seluruh katalog GARUDA sudah diimpor. Kamu perlu memasukkan daftar jurnal Indonesia yang tervalidasi, lalu mengumpulkan metadata dari Crossref dan/atau endpoint OAI-PMH resmi yang disediakan masing-masing jurnal.
-
-Afiliasi penulis Indonesia **tidak** otomatis berarti jurnalnya jurnal Indonesia. V4 menggunakan katalog jurnal yang dikurasi agar cakupan lebih tepat.
-
-## Jalankan lokal
-1. Ekstrak ZIP.
-2. Pasang Python 3.10+.
-3. Jalankan:
-   ```bash
-   pip install -r requirements.txt
-   streamlit run app.py
-   ```
-4. SQLite lokal akan dibuat otomatis sebagai `jurnalscope_v4.db`.
-
-SQLite lokal cocok untuk percobaan, bukan penyimpanan permanen di hosting Streamlit Community Cloud.
-
-## Deploy dengan database persisten
-Untuk deployment, siapkan PostgreSQL yang mengizinkan koneksi dari aplikasi. Tambahkan secret `DATABASE_URL` pada pengaturan Secrets hosting:
-
-```toml
-DATABASE_URL = "postgresql+psycopg://USER:PASSWORD@HOST:5432/DATABASE"
+## Menjalankan lokal
+```bash
+pip install -r requirements.txt
+streamlit run app.py
 ```
 
-Jangan menaruh kredensial database di kode atau repository publik. Jangan mengirim secret ke chat.
+## Deployment
+Atur `DATABASE_URL` di Secrets hosting untuk database PostgreSQL permanen. Jika tidak diatur, aplikasi memakai SQLite lokal yang pada layanan hosting tertentu dapat hilang saat container dibangun ulang.
 
-Setelah deploy, buka tab **Daftar jurnal**, masukkan jurnal yang sudah dipastikan Indonesia beserta ISSN dan/atau endpoint OAI-PMH. Lalu buka **Ambil metadata** dan jalankan satu sumber dalam batch kecil terlebih dahulu.
+## Mengimpor katalog jurnal
+1. Buka tab **Daftar jurnal**.
+2. Pada panel **Impor katalog jurnal dari GARUDA**, mulai dari halaman 1.
+3. Pilih 5 atau 10 halaman per proses untuk impor bertahap.
+4. Klik **Impor jurnal dari GARUDA**.
+5. Catat nomor halaman lanjutan yang ditampilkan, lalu ulangi proses dari halaman tersebut.
 
-## Sumber data dan etika penggunaan
-- Crossref REST API: https://api.crossref.org/
-- Dokumentasi Crossref: https://www.crossref.org/documentation/retrieve-metadata/rest-api/
-- GARUDA untuk membantu verifikasi jurnal Indonesia: https://garuda.kemdikbud.go.id/
-- OAI-PMH: gunakan endpoint publik resmi yang ditampilkan oleh situs jurnal terkait.
+Direktori GARUDA saat diperiksa menyediakan sekitar 30 ribu entri jurnal/konferensi dan halaman daftar berisi sekitar 10 entri. Jumlah dapat berubah. Aplikasi sengaja memberi jeda antarhalaman dan membatasi batch agar tidak membebani layanan sumber. Impor seluruh katalog membutuhkan banyak batch dan tidak dilakukan otomatis dalam satu klik.
 
-Tidak ada scraper untuk endpoint privat, tidak ada bypass login/CAPTCHA, dan tidak ada klaim bahwa GARUDA menyediakan API bulk publik. Periksa syarat penggunaan setiap sumber dan gunakan jeda permintaan yang wajar.
+## Mengambil artikel
+- Pilih jurnal pada tab **Ambil metadata**.
+- Gunakan Crossref bila ISSN atau E-ISSN tersedia.
+- Gunakan OAI-PMH bila endpoint HTTPS resmi jurnal diketahui dan dapat diakses publik.
+- Jalankan bertahap; batas tiap proses maksimal 2.000 rekaman.
 
-## Batasan versi ini
-- Belum ada impor otomatis massal dari seluruh GARUDA.
-- Belum ada crawler background/penjadwalan; tombol ingestion berjalan saat aplikasi aktif.
-- Pengambilan OAI-PMH menggunakan metadata format `oai_dc`; beberapa jurnal mungkin memakai format/struktur berbeda.
-- Crossref hanya mengembalikan rekaman yang terdaftar pada Crossref untuk ISSN yang diminta.
-- Jika proses besar terputus, jalankan kembali; DOI yang sama akan diperbarui/dideduplikasi. Untuk OAI-PMH yang sangat besar, proses dapat perlu diulang karena token belum disimpan permanen.
-- Skema DB disiapkan untuk PostgreSQL dan SQLite. Jika hosting memiliki batas waktu proses, jalankan batch lebih kecil.
-
-## Target pengembangan selanjutnya
-1. Impor katalog ISSN dari file CSV tervalidasi.
-2. Simpan checkpoint/resumption token agar ingestion bisa dilanjutkan otomatis.
-3. Worker terjadwal terpisah dari Streamlit.
-4. Statistik cakupan per jurnal dan status sumber.
-5. Pengayaan metadata dan validasi negara penerbit.
+## Catatan penting
+- Metadata katalog GARUDA tidak sama dengan file PDF artikel.
+- Tidak semua jurnal memiliki ISSN atau E-ISSN yang terdaftar; jurnal tersebut tetap masuk katalog, tetapi pencarian Crossref berdasarkan ISSN tidak tersedia sampai identitasnya dilengkapi.
+- Data yang dapat diambil bergantung pada ketersediaan metadata di GARUDA, Crossref, dan endpoint OAI-PMH masing-masing penerbit.
+- Target 100.000+ adalah target pengumpulan metadata artikel secara bertahap, bukan angka yang otomatis terisi setelah instalasi.
+- Gunakan layanan sumber secara wajar dan patuhi ketentuan penggunaannya.
