@@ -1,45 +1,37 @@
-# JurnalScope V4 — Indonesia
+# JurnalScope V4 — Multi-Sumber Otomatis (Reliability Fix)
 
-Aplikasi Streamlit untuk mengelola katalog jurnal Indonesia dan metadata artikelnya.
+## Perbaikan pengambilan data
+- Semua permintaan jaringan katalog/metadata memakai timeout dan retry untuk gangguan sementara (429, 5xx, dan masalah koneksi).
+- Sinkronisasi GARUDA tidak memajukan nomor halaman jika halaman gagal, diblokir, atau tidak dapat diparse menjadi data jurnal.
+- OpenAlex menggunakan paginasi 100 hasil per halaman; ini menghindari kegagalan cursor tanpa API key. Paginasi dasar dibatasi 10.000 hasil oleh OpenAlex.
+- ISSN disimpan ternormalisasi di database, tetapi diformat kembali menjadi `NNNN-NNNN` saat dikirim ke Crossref. Ini penting karena filter ISSN Crossref mensyaratkan format bertanda hubung.
+- Cursor Crossref disimpan per ISSN/E-ISSN, sehingga batch berikutnya melanjutkan hasil sebelumnya, bukan mengulang halaman pertama terus-menerus.
+- Ada tombol pengambilan metadata otomatis dari semua jurnal katalog yang memiliki ISSN/E-ISSN, dalam batch kecil yang dapat dilanjutkan.
+- Pengambilan OAI-PMH memvalidasi XML dan menggunakan retry.
 
-## Fitur V4
-- Katalog jurnal dapat diimpor bertahap dari direktori publik GARUDA.
-- Metadata katalog: nama jurnal, ISSN, E-ISSN, penerbit, subjek, tautan profil GARUDA.
-- Impor dapat dilanjutkan dengan memilih nomor halaman berikutnya.
-- Deduplikasi berdasarkan ID GARUDA, dengan pencocokan nama + ISSN sebagai fallback.
-- Pencarian artikel lokal dan ekspor CSV/Excel.
-- Pengambilan metadata artikel dari Crossref berdasarkan ISSN/E-ISSN.
-- Pengambilan metadata OAI-PMH dari endpoint HTTPS yang dimasukkan pengguna.
-- Mendukung SQLite untuk uji coba dan PostgreSQL melalui `DATABASE_URL` untuk deployment.
-- Tema Light dan tabel Streamlit tanpa parameter `theme` yang tidak didukung.
+## Katalog otomatis
+- GARUDA: direktori jurnal publik, sekitar 30 ribu entri jurnal/konferensi saat diperiksa; proses impor bertahap.
+- OpenAlex: sumber bertipe `journal` dengan `country_code:ID`, impor bertahap.
+- Data dicocokkan berdasarkan ISSN/E-ISSN untuk mengurangi duplikasi.
 
-## Menjalankan lokal
-```bash
-pip install -r requirements.txt
-streamlit run app.py
-```
+## Batasan dan transparansi
+Tidak ada satu direktori publik yang menjamin daftar lengkap seluruh jurnal Indonesia. GARUDA dan OpenAlex saling melengkapi, tetapi cakupannya tidak identik. SINTA, Indonesia OneSearch, DOAJ, ISSN Portal, dan Google Scholar tidak diklaim sudah terhubung otomatis pada build ini. Konektor hanya boleh ditambahkan jika tersedia API/akses publik yang sesuai.
 
-## Deployment
-Atur `DATABASE_URL` di Secrets hosting untuk database PostgreSQL permanen. Jika tidak diatur, aplikasi memakai SQLite lokal yang pada layanan hosting tertentu dapat hilang saat container dibangun ulang.
+Metadata artikel Crossref hanya tersedia jika jurnal memiliki ISSN/E-ISSN yang terdaftar di Crossref. Jurnal tanpa ISSN, tanpa metadata Crossref, atau hanya menyediakan OAI-PMH memerlukan jalur pengambilan yang sesuai; tidak ada jaminan semua jurnal memiliki artikel Crossref.
 
-## Mengimpor katalog jurnal
-1. Buka tab **Daftar jurnal**.
-2. Pada panel **Impor katalog jurnal dari GARUDA**, mulai dari halaman 1.
-3. Pilih 5 atau 10 halaman per proses untuk impor bertahap.
-4. Klik **Impor jurnal dari GARUDA**.
-5. Catat nomor halaman lanjutan yang ditampilkan, lalu ulangi proses dari halaman tersebut.
+## Deploy
+1. Ekstrak ZIP.
+2. Upload seluruh isi ZIP ke root repository GitHub yang digunakan Streamlit.
+3. Tunggu aplikasi restart.
+4. Tab **Daftar jurnal** → **Sinkronkan / lanjutkan semua katalog** untuk mengimpor katalog.
+5. Tab **Ambil metadata** → **Ambil metadata otomatis dari katalog** untuk memproses artikel Crossref bertahap.
+6. Untuk OAI-PMH, gunakan endpoint OAI resmi jurnal bila tersedia.
 
-Direktori GARUDA saat diperiksa menyediakan sekitar 30 ribu entri jurnal/konferensi dan halaman daftar berisi sekitar 10 entri. Jumlah dapat berubah. Aplikasi sengaja memberi jeda antarhalaman dan membatasi batch agar tidak membebani layanan sumber. Impor seluruh katalog membutuhkan banyak batch dan tidak dilakukan otomatis dalam satu klik.
+## Penyimpanan
+Untuk data permanen di Streamlit Cloud gunakan PostgreSQL melalui secret `DATABASE_URL`. SQLite lokal dapat hilang ketika instance hosting dibuat ulang.
 
-## Mengambil artikel
-- Pilih jurnal pada tab **Ambil metadata**.
-- Gunakan Crossref bila ISSN atau E-ISSN tersedia.
-- Gunakan OAI-PMH bila endpoint HTTPS resmi jurnal diketahui dan dapat diakses publik.
-- Jalankan bertahap; batas tiap proses maksimal 2.000 rekaman.
-
-## Catatan penting
-- Metadata katalog GARUDA tidak sama dengan file PDF artikel.
-- Tidak semua jurnal memiliki ISSN atau E-ISSN yang terdaftar; jurnal tersebut tetap masuk katalog, tetapi pencarian Crossref berdasarkan ISSN tidak tersedia sampai identitasnya dilengkapi.
-- Data yang dapat diambil bergantung pada ketersediaan metadata di GARUDA, Crossref, dan endpoint OAI-PMH masing-masing penerbit.
-- Target 100.000+ adalah target pengumpulan metadata artikel secara bertahap, bukan angka yang otomatis terisi setelah instalasi.
-- Gunakan layanan sumber secara wajar dan patuhi ketentuan penggunaannya.
+## Pemeriksaan yang dilakukan pada paket ini
+- Sintaks seluruh `app.py` berhasil dikompilasi.
+- Uji helper normalisasi dan format ISSN Crossref berhasil.
+- Uji parser GARUDA dengan fixture HTML yang meniru struktur kartu jurnal berhasil.
+- Belum dilakukan uji end-to-end dari dalam akun Streamlit/GitHub pengguna; karena itu konektivitas, pembatasan provider, dan konfigurasi database hosting tetap perlu diverifikasi saat deploy.

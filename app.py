@@ -47,6 +47,33 @@ def get_engine(url: str) -> Engine:
 
 engine = get_engine(DB_URL)
 
+# All remote providers are accessed through a retrying client. This handles
+# temporary 429/5xx/network errors without silently advancing sync checkpoints.
+SESSION = requests.Session()
+SESSION.headers.update({"User-Agent": "JurnalScope/4.3 (+public academic metadata harvester)"})
+
+def get_with_retry(url, *, params=None, headers=None, timeout=40, attempts=4):
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            response = SESSION.get(url, params=params, headers=headers, timeout=timeout)
+            if response.status_code in (429, 500, 502, 503, 504):
+                retry_after = response.headers.get("Retry-After")
+                try:
+                    wait = min(30, max(1, int(retry_after))) if retry_after else min(20, 2 ** attempt)
+                except ValueError:
+                    wait = min(20, 2 ** attempt)
+                if attempt < attempts - 1:
+                    time.sleep(wait)
+                    continue
+            response.raise_for_status()
+            return response
+        except requests.RequestException as exc:
+            last_error = exc
+            if attempt < attempts - 1:
+                time.sleep(min(20, 2 ** attempt))
+    raise RuntimeError(f"Permintaan ke sumber data gagal setelah {attempts} percobaan: {last_error}")
+
 def init_db():
     with engine.begin() as conn:
         conn.execute(text("""
@@ -118,6 +145,10 @@ def init_db():
             )
             """))
 
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS sync_state (
+            state_key TEXT PRIMARY KEY, state_value TEXT, updated_at TEXT
+        )"""))
+
 init_db()
 
 # Extend the journal catalog without deleting records from older deployments.
@@ -130,6 +161,9 @@ def migrate_journal_sources():
         "garuda_id": "TEXT",
         "catalog_source": "TEXT",
         "updated_at": "TEXT",
+        "openalex_id": "TEXT",
+        "source_country": "TEXT",
+        "source_type": "TEXT",
     }
     with engine.begin() as conn:
         existing = {row[1] for row in conn.execute(text("PRAGMA table_info(journal_sources)"))} if engine.dialect.name == "sqlite" else {
@@ -144,6 +178,13 @@ migrate_journal_sources()
 
 def normalize_issn(value):
     return re.sub(r"[^0-9Xx]", "", value or "").upper()
+
+def format_crossref_issn(value):
+    """Crossref's ISSN filter expects the canonical 4-4 form (e.g. 1234-567X)."""
+    normalized = normalize_issn(value)
+    if len(normalized) == 8:
+        return normalized[:4] + "-" + normalized[4:]
+    raise ValueError(f"ISSN tidak valid untuk Crossref: {value!r}")
 
 def save_article(record):
     doi = (record.get("doi") or "").strip().lower()
@@ -182,39 +223,53 @@ def save_article(record):
                 VALUES (:doi,:title,:authors,:publication_year,:journal,:issn,:publisher,:abstract,:article_url,:source,:indexed_at)"""), values)
 
 def crossref_records(issn, max_records, mailto):
-    headers = {"User-Agent": f"JurnalScope/4.0 (mailto:{mailto})"} if mailto else {"User-Agent": "JurnalScope/4.0"}
-    cursor = "*"
+    # Database stores normalized ISSNs without punctuation; Crossref requires
+    # the canonical hyphenated ISSN format in its exact-match filter.
+    crossref_issn = format_crossref_issn(issn)
+    headers = {"User-Agent": f"JurnalScope/4.3 (mailto:{mailto})"} if mailto else {"User-Agent": "JurnalScope/4.3"}
+    state_key = "crossref_cursor_" + crossref_issn.replace("-", "")
+    cursor = get_sync_state(state_key, "*")
+    if cursor == "DONE":
+        return 0
     processed = 0
     url = "https://api.crossref.org/works"
     while processed < max_records:
         batch = min(1000, max_records - processed)
-        params = {"filter": f"issn:{issn},type:journal-article", "rows": batch,
+        params = {"filter": f"issn:{crossref_issn},type:journal-article", "rows": batch,
                   "cursor": cursor, "select": "DOI,title,author,published,container-title,ISSN,publisher,abstract,URL"}
-        response = requests.get(url, params=params, headers=headers, timeout=40)
-        response.raise_for_status()
+        response = get_with_retry(url, params=params, headers=headers, timeout=45)
         payload = response.json().get("message", {})
         items = payload.get("items", [])
         if not items:
+            set_sync_state(state_key, "DONE")
             break
         for item in items:
             title = (item.get("title") or [""])[0]
             journal = (item.get("container-title") or [""])[0]
             authors = "; ".join(" ".join(x for x in [a.get("given"), a.get("family")] if x)
                                 for a in item.get("author", []))
-            date_parts = (item.get("published") or item.get("published-print") or item.get("published-online") or {}).get("date-parts", [[]])[0]
+            date_parts = []
+            for date_key in ("published", "published-print", "published-online", "created"):
+                candidate = (item.get(date_key) or {}).get("date-parts") or []
+                if candidate and candidate[0]:
+                    date_parts = candidate[0]
+                    break
             year = date_parts[0] if date_parts else None
             abstract = re.sub("<[^>]+>", " ", item.get("abstract") or "")
             save_article({"doi": item.get("DOI"), "title": title, "authors": authors,
                           "publication_year": year, "journal": journal,
-                          "issn": (item.get("ISSN") or [issn])[0], "publisher": item.get("publisher"),
+                          "issn": (item.get("ISSN") or [crossref_issn])[0], "publisher": item.get("publisher"),
                           "abstract": abstract, "article_url": item.get("URL"), "source": "Crossref"})
             processed += 1
             if processed >= max_records:
                 break
-        cursor = payload.get("next-cursor")
-        if not cursor or len(items) < batch:
+        next_cursor = payload.get("next-cursor")
+        if not next_cursor or len(items) < batch:
+            set_sync_state(state_key, "DONE")
             break
-        time.sleep(0.15)
+        cursor = next_cursor
+        set_sync_state(state_key, cursor)
+        time.sleep(0.2)
     return processed
 
 def oai_records(endpoint, max_records):
@@ -225,10 +280,12 @@ def oai_records(endpoint, max_records):
     processed = 0
     while processed < max_records:
         params = {"verb": "ListRecords", "metadataPrefix": "oai_dc"} if not token else {"verb": "ListRecords", "resumptionToken": token}
-        response = requests.get(endpoint, params=params, timeout=40,
-                                headers={"User-Agent": "JurnalScope/4.0"})
-        response.raise_for_status()
-        root = ET.fromstring(response.content)
+        response = get_with_retry(endpoint, params=params, timeout=45,
+                                  headers={"User-Agent": "JurnalScope/4.3 (public OAI-PMH metadata harvester)"})
+        try:
+            root = ET.fromstring(response.content)
+        except ET.ParseError as exc:
+            raise RuntimeError(f"Respons OAI-PMH bukan XML yang valid: {exc}") from exc
         ns = {"oai": "http://www.openarchives.org/OAI/2.0/", "dc": "http://purl.org/dc/elements/1.1/"}
         error = root.find("oai:error", ns)
         if error is not None:
@@ -318,12 +375,16 @@ def parse_garuda_journal_page(html):
 
 def import_garuda_pages(start_page=1, page_count=5):
     """Import a small, throttled page range; user can resume from the next page."""
-    headers = {"User-Agent": "JurnalScope/4.1 (academic metadata catalog; contact via project maintainer)"}
+    headers = {"User-Agent": "JurnalScope/4.2 (academic metadata catalog; contact via project maintainer)"}
     inserted = updated = scanned = 0
     for page_no in range(int(start_page), int(start_page) + int(page_count)):
-        response = requests.get(f"{GARUDA_BASE}/journal", params={"page": page_no}, headers=headers, timeout=35)
-        response.raise_for_status()
+        response = get_with_retry(f"{GARUDA_BASE}/journal", params={"page": page_no}, headers=headers, timeout=45)
         records = parse_garuda_journal_page(response.text)
+        if not records:
+            # Do not report a successful sync or move the checkpoint when the
+            # upstream HTML changes, blocks the request, or returns an error page.
+            title = _clean_text(BeautifulSoup(response.text, "html.parser").title.get_text(" ", strip=True)) if BeautifulSoup(response.text, "html.parser").title else "tanpa judul"
+            raise RuntimeError(f"GARUDA halaman {page_no} tidak menghasilkan data jurnal (halaman: {title}). Sinkronisasi dihentikan agar posisi tidak terlewati.")
         scanned += len(records)
         with engine.begin() as conn:
             for row in records:
@@ -351,6 +412,157 @@ def import_garuda_pages(start_page=1, page_count=5):
         time.sleep(1.0)
     return inserted, updated, scanned
 
+
+OPENALEX_API = "https://api.openalex.org"
+
+def get_sync_state(key, default=""):
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT state_value FROM sync_state WHERE state_key=:k"), {"k": key}).first()
+    return row[0] if row and row[0] is not None else default
+
+def set_sync_state(key, value):
+    now = datetime.now(timezone.utc).isoformat()
+    with engine.begin() as conn:
+        old = conn.execute(text("SELECT state_key FROM sync_state WHERE state_key=:k"), {"k": key}).first()
+        if old:
+            conn.execute(text("UPDATE sync_state SET state_value=:v, updated_at=:t WHERE state_key=:k"), {"k": key, "v": str(value), "t": now})
+        else:
+            conn.execute(text("INSERT INTO sync_state(state_key,state_value,updated_at) VALUES (:k,:v,:t)"), {"k": key, "v": str(value), "t": now})
+
+
+def import_openalex_journal_sources(max_pages=20, mailto=""):
+    """Import Indonesian journal sources using supported 100-row page pagination.
+
+    OpenAlex cursor continuation can require an API key. Page pagination is
+    intentionally used here because it works for the first 10,000 results
+    without silently failing on the second cursor request.
+    """
+    headers = {"User-Agent": f"JurnalScope/4.3 (mailto:{mailto})"} if mailto else {"User-Agent": "JurnalScope/4.3"}
+    page_no = int(get_sync_state("openalex_sources_page", "1") or "1")
+    saved_status = get_sync_state("openalex_sources_status", "")
+    if saved_status in ("DONE", "NEEDS_API_KEY_FOR_DEEP_PAGING"):
+        return 0, 0, 0, False
+    inserted = updated = scanned = 0
+    total_count = None
+    for _ in range(int(max_pages)):
+        params = {
+            "filter": "country_code:ID,type:journal",
+            "per-page": 100,
+            "page": page_no,
+            "select": "id,display_name,issn_l,issn,host_organization_name,homepage_url,country_code,type",
+        }
+        response = get_with_retry(f"{OPENALEX_API}/sources", params=params, headers=headers, timeout=45)
+        payload = response.json()
+        results = payload.get("results", [])
+        meta = payload.get("meta") or {}
+        total_count = meta.get("count", total_count)
+        if not results:
+            set_sync_state("openalex_sources_status", "DONE")
+            break
+        with engine.begin() as conn:
+            for item in results:
+                oa_id = (item.get("id") or "").rsplit("/", 1)[-1]
+                title = _clean_text(item.get("display_name"))
+                if not title or not oa_id:
+                    continue
+                issns = item.get("issn") or []
+                issn_l = normalize_issn(item.get("issn_l") or "")
+                all_issn = [normalize_issn(x) for x in issns if normalize_issn(x)]
+                primary = issn_l or (all_issn[0] if all_issn else None)
+                eissn = next((x for x in all_issn if x != primary), None)
+                values = {
+                    "journal_title": title, "issn": primary, "eissn": eissn,
+                    "publisher": _clean_text(item.get("host_organization_name")),
+                    "subject": "", "journal_url": item.get("homepage_url") or "",
+                    "openalex_id": oa_id, "source_country": item.get("country_code") or "ID",
+                    "source_type": item.get("type") or "journal", "catalog_source": "OpenAlex",
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+                old = conn.execute(text("SELECT id FROM journal_sources WHERE openalex_id=:oa"), {"oa": oa_id}).first()
+                if old:
+                    conn.execute(text("""UPDATE journal_sources SET journal_title=:journal_title,
+                        issn=COALESCE(:issn,issn), eissn=COALESCE(:eissn,eissn),
+                        publisher=COALESCE(NULLIF(:publisher,''),publisher),
+                        journal_url=COALESCE(NULLIF(:journal_url,''),journal_url),
+                        source_country=:source_country, source_type=:source_type,
+                        catalog_source=CASE WHEN catalog_source IS NULL OR catalog_source='' THEN 'OpenAlex' ELSE catalog_source || ', OpenAlex' END,
+                        updated_at=:updated_at WHERE id=:id"""), {**values, "id": old[0]})
+                    updated += 1
+                else:
+                    old = None
+                    if primary:
+                        old = conn.execute(text("SELECT id FROM journal_sources WHERE issn=:issn OR eissn=:issn LIMIT 1"), {"issn": primary}).first()
+                    if old:
+                        conn.execute(text("""UPDATE journal_sources SET openalex_id=:openalex_id,
+                            eissn=COALESCE(eissn,:eissn), publisher=COALESCE(NULLIF(publisher,''),:publisher),
+                            journal_url=COALESCE(NULLIF(journal_url,''),:journal_url),
+                            source_country=:source_country, source_type=:source_type,
+                            catalog_source=CASE WHEN catalog_source LIKE '%OpenAlex%' THEN catalog_source ELSE COALESCE(catalog_source,'') || ', OpenAlex' END,
+                            updated_at=:updated_at WHERE id=:id"""), {**values, "id": old[0]})
+                        updated += 1
+                    else:
+                        conn.execute(text("""INSERT INTO journal_sources
+                            (journal_title,issn,eissn,publisher,subject,journal_url,catalog_source,
+                             country_note,created_at,updated_at,openalex_id,source_country,source_type)
+                            VALUES (:journal_title,:issn,:eissn,:publisher,:subject,:journal_url,:catalog_source,
+                             'Indonesia',:updated_at,:updated_at,:openalex_id,:source_country,:source_type)"""), values)
+                        inserted += 1
+                scanned += 1
+        page_no += 1
+        set_sync_state("openalex_sources_page", page_no)
+        if total_count is not None and (page_no - 1) * 100 >= int(total_count):
+            set_sync_state("openalex_sources_status", "DONE")
+            break
+        if len(results) < 100:
+            set_sync_state("openalex_sources_status", "DONE")
+            break
+        time.sleep(0.25)
+    more = get_sync_state("openalex_sources_status", "") != "DONE"
+    if page_no > 100 and more:
+        # Basic paging is capped at 10,000 results by OpenAlex. Stop explicitly
+        # rather than repeatedly retrying an unsupported page range.
+        set_sync_state("openalex_sources_status", "NEEDS_API_KEY_FOR_DEEP_PAGING")
+        more = False
+    return inserted, updated, scanned, more
+
+def sync_catalog_batch(garuda_start=1, garuda_pages=25, openalex_pages=20, mailto=""):
+    """Automatic multi-catalog sync; no per-journal manual entry is required."""
+    current_page = int(get_sync_state("garuda_next_page", "1") or "1")
+    g_added, g_updated, g_scanned = import_garuda_pages(current_page, garuda_pages)
+    set_sync_state("garuda_next_page", current_page + int(garuda_pages))
+    o_added, o_updated, o_scanned, o_more = import_openalex_journal_sources(openalex_pages, mailto)
+    return {
+        "garuda": (g_added, g_updated, g_scanned),
+        "openalex": (o_added, o_updated, o_scanned, o_more),
+        "next_garuda_page": current_page + int(garuda_pages),
+    }
+
+
+def harvest_catalog_crossref_batch(journal_limit=3, records_per_journal=100, mailto=""):
+    """Harvest Crossref metadata from catalog journals in resumable small batches."""
+    if get_sync_state("crossref_auto_status", "") == "DONE":
+        return {"journals": 0, "records": 0, "done": True}
+    last_id = int(get_sync_state("crossref_auto_last_journal_id", "0") or "0")
+    with engine.connect() as conn:
+        rows = conn.execute(text("""SELECT id,journal_title,issn,eissn FROM journal_sources
+            WHERE id>:last_id AND (COALESCE(issn,'')<>'' OR COALESCE(eissn,'')<>'')
+            ORDER BY id LIMIT :lim"""), {"last_id": last_id, "lim": int(journal_limit)}).fetchall()
+    if not rows:
+        set_sync_state("crossref_auto_status", "DONE")
+        return {"journals": 0, "records": 0, "done": True}
+    journal_count = record_count = 0
+    for row in rows:
+        ids = []
+        for candidate in (row.issn, row.eissn):
+            normalized = normalize_issn(candidate or "")
+            if len(normalized) == 8 and normalized not in ids:
+                ids.append(normalized)
+        per_issn = max(1, int(records_per_journal) // max(1, len(ids)))
+        for issn_value in ids:
+            record_count += crossref_records(issn_value, per_issn, mailto)
+        set_sync_state("crossref_auto_last_journal_id", row.id)
+        journal_count += 1
+    return {"journals": journal_count, "records": record_count, "done": False}
 
 def query_df(sql, params=None):
     with engine.connect() as conn:
@@ -403,49 +615,61 @@ with tab_search:
 
 with tab_sources:
     st.subheader("Katalog jurnal Indonesia")
-    st.success("Impor katalog GARUDA tersedia. Data jurnal akan masuk otomatis ke daftar ini, tidak perlu menambahkan satu per satu.")
-    with st.expander("🌐 Impor katalog jurnal dari GARUDA", expanded=True):
-        st.markdown("GARUDA menyediakan direktori jurnal publik. Impor berjalan bertahap dan bisa dilanjutkan dari nomor halaman berikutnya.")
-        g1, g2 = st.columns(2)
-        start_page = g1.number_input("Mulai halaman GARUDA", min_value=1, max_value=4000, value=1, step=1)
-        page_count = g2.selectbox("Jumlah halaman per proses", [1, 2, 5, 10, 20], index=2)
-        st.caption("Setiap halaman berisi sekitar 10 jurnal. Proses dibatasi dan diberi jeda agar tidak membebani server GARUDA.")
-        if st.button("⬇️ Impor jurnal dari GARUDA", type="primary"):
+    st.success("Katalog dikumpulkan otomatis dari beberapa direktori/indeks publik. Tidak perlu memasukkan jurnal satu per satu.")
+    st.markdown("**Konektor katalog aktif:** GARUDA dan OpenAlex (jurnal dengan negara sumber Indonesia). Data yang cocok berdasarkan ISSN digabung agar tidak menumpuk duplikat.")
+    with st.expander("⚙️ Sinkronisasi katalog otomatis", expanded=True):
+        st.caption("Sinkronisasi berjalan bertahap untuk menghindari timeout hosting. Kamu tidak perlu memilih jurnal atau mengisi ISSN; cukup jalankan batch berikutnya sampai katalog selesai.")
+        batch_size = st.selectbox("Ukuran batch otomatis", [10, 25, 50], index=1)
+        oa_mailto = st.text_input("Email kontak OpenAlex (opsional)", placeholder="email-kontak@example.com")
+        st.caption("Posisi sinkronisasi disimpan otomatis di database. Setiap klik melanjutkan dari posisi terakhir.")
+        if st.button("🌐 Sinkronkan / lanjutkan semua katalog", type="primary"):
             try:
-                with st.spinner("Mengambil katalog jurnal GARUDA..."):
-                    added, changed, scanned = import_garuda_pages(int(start_page), int(page_count))
-                st.success(f"Selesai: {scanned:,} entri dibaca · {added:,} jurnal baru · {changed:,} diperbarui. Lanjutkan dari halaman {int(start_page)+int(page_count)}.")
+                progress = st.progress(0, text="Mengambil katalog GARUDA dan OpenAlex...")
+                result = sync_catalog_batch(1, int(batch_size), 20, oa_mailto.strip())
+                progress.progress(100, text="Batch sinkronisasi selesai")
+                ga, gu, gs = result["garuda"]
+                oa, ou, oscan, more = result["openalex"]
+                st.success(f"GARUDA: {gs:,} dibaca, {ga:,} baru, {gu:,} diperbarui. OpenAlex: {oscan:,} dibaca, {oa:,} baru, {ou:,} digabung/diperbarui.")
+                st.info(f"Posisi GARUDA berikutnya tersimpan otomatis (halaman {result['next_garuda_page']}). OpenAlex masih memiliki batch lanjutan: {'Ya' if more else 'Tidak/selesai'}. Tekan tombol sinkronisasi lagi untuk melanjutkan; tidak perlu memilih jurnal atau halaman.")
+                if get_sync_state("openalex_sources_status", "") == "NEEDS_API_KEY_FOR_DEEP_PAGING":
+                    st.warning("OpenAlex mencapai batas paginasi dasar 10.000 hasil. Data yang sudah diambil tersimpan; hasil di luar batas ini belum diambil pada versi ini.")
                 st.rerun()
             except Exception as e:
-                st.error(f"Impor GARUDA gagal: {e}")
-    st.info("Jurnal dari GARUDA diimpor sebagai katalog sumber. ISSN/E-ISSN dipakai untuk pencarian metadata; endpoint OAI-PMH dapat ditambahkan bila tersedia.")
-    with st.form("add_source"):
-        title = st.text_input("Nama jurnal")
-        issn = st.text_input("ISSN (opsional)", placeholder="Contoh: 1234-5678")
-        oai = st.text_input("Endpoint OAI-PMH (opsional)", placeholder="https://domain-jurnal.ac.id/index.php/jurnal/oai")
-        submitted = st.form_submit_button("Simpan jurnal")
-        if submitted:
-            if not title.strip() or (not normalize_issn(issn) and not oai.strip()):
-                st.error("Isi nama jurnal dan minimal ISSN atau endpoint OAI-PMH.")
-            else:
-                with engine.begin() as conn:
-                    conn.execute(text("""INSERT INTO journal_sources
-                    (journal_title,issn,oai_endpoint,country_note,created_at)
-                    VALUES (:title,:issn,:oai,'Indonesia',:created)"""),
-                    {"title":title.strip(),"issn":normalize_issn(issn) or None,
-                     "oai":oai.strip() or None,"created":datetime.now(timezone.utc).isoformat()})
-                st.success("Jurnal disimpan.")
-                st.rerun()
-    src = query_df("SELECT id,journal_title,issn,eissn,publisher,subject,oai_endpoint,journal_url,garuda_id,catalog_source,country_note FROM journal_sources ORDER BY journal_title")
+                st.error(f"Sinkronisasi katalog gagal dan posisi tidak sengaja dilompati: {e}")
+                st.info("Coba lagi beberapa saat kemudian. Jika GARUDA mengubah struktur halaman atau membatasi akses, aplikasi akan menampilkan sumber kegagalannya alih-alih menganggap sinkronisasi berhasil.")
+    st.info("Sumber lain seperti SINTA, Indonesia OneSearch, DOAJ, ISSN Portal, dan Google Scholar tidak semuanya menyediakan API katalog publik yang dapat dipanen massal secara bebas. Aplikasi tidak akan mengaku sudah mengimpor sumber tersebut bila belum ada konektor resmi/akses yang sesuai.")
+    src = query_df("SELECT id,journal_title,issn,eissn,publisher,subject,oai_endpoint,journal_url,garuda_id,openalex_id,catalog_source,country_note FROM journal_sources ORDER BY journal_title")
+    st.metric("Total jurnal terdaftar", f"{len(src):,}")
     st.dataframe(src, use_container_width=True, hide_index=True)
     if not src.empty:
-        st.download_button("Unduh template/katalog jurnal CSV", src.to_csv(index=False).encode("utf-8-sig"),
+        st.download_button("Unduh katalog jurnal CSV", src.to_csv(index=False).encode("utf-8-sig"),
                            "katalog_jurnal_indonesia.csv", "text/csv")
 
 with tab_ingest:
-    st.subheader("Pengambilan metadata bertahap")
-    st.warning("Pengambilan dilakukan saat tombol ditekan. Jalankan per jurnal dan bertahap; jangan menjalankan banyak permintaan sekaligus.")
-    sources = query_df("SELECT id,journal_title,issn,oai_endpoint FROM journal_sources ORDER BY journal_title")
+    st.subheader("Pengambilan metadata otomatis")
+    st.caption("Tidak perlu memilih jurnal satu per satu. Sistem mengambil metadata Crossref dari jurnal katalog yang memiliki ISSN/E-ISSN, dengan batch kecil dan posisi lanjut tersimpan.")
+    auto_limit = st.selectbox("Jumlah jurnal per batch", [1, 2, 3, 5], index=2, key="auto_journal_limit")
+    auto_records = st.selectbox("Batas artikel per jurnal per batch", [50, 100, 250], index=1, key="auto_records_limit")
+    auto_mailto = st.text_input("Email kontak Crossref (opsional)", key="auto_crossref_mailto", placeholder="email-kontak@example.com")
+    if st.button("🚀 Ambil metadata otomatis dari katalog", type="primary"):
+        try:
+            with st.spinner("Mengambil metadata dari Crossref..."):
+                result = harvest_catalog_crossref_batch(int(auto_limit), int(auto_records), auto_mailto.strip())
+            if result["done"]:
+                st.success("Semua jurnal katalog yang memiliki ISSN/E-ISSN sudah mencapai akhir antrean Crossref.")
+            else:
+                st.success(f"Batch selesai: {result['journals']} jurnal diproses, {result['records']:,} metadata baru/diproses. Tekan lagi untuk melanjutkan batch berikutnya.")
+            st.rerun()
+        except Exception as e:
+            st.error(f"Pengambilan otomatis gagal: {e}")
+            st.info("Posisi jurnal yang gagal tidak dimajukan. Periksa koneksi/ISSN lalu coba lagi; data yang sudah tersimpan tidak dihapus.")
+    if st.button("↻ Reset antrean otomatis (mulai dari awal)", key="reset_auto_crossref"):
+        set_sync_state("crossref_auto_last_journal_id", "0")
+        set_sync_state("crossref_auto_status", "RUNNING")
+        st.success("Antrean otomatis direset. DOI duplikat tetap diperbarui, bukan digandakan.")
+    st.divider()
+    st.subheader("Pengambilan manual / OAI-PMH")
+    sources = query_df("SELECT id,journal_title,issn,eissn,oai_endpoint FROM journal_sources ORDER BY journal_title")
     if sources.empty:
         st.info("Tambahkan jurnal terlebih dahulu pada tab Daftar jurnal.")
     else:
@@ -454,14 +678,21 @@ with tab_ingest:
         chosen = sources[sources["id"] == labels[selected]].iloc[0]
         max_records = st.select_slider("Batas artikel per proses", options=[100,250,500,1000,2000], value=500)
         mailto = st.text_input("Email untuk identifikasi Crossref (opsional)", placeholder="email-kontak@example.com")
-        crossref_issn = chosen["issn"] or chosen.get("eissn")
-        run_crossref = st.button("Ambil dari Crossref", disabled=not bool(crossref_issn))
+        crossref_issns = []
+        for candidate in (chosen.get("issn"), chosen.get("eissn")):
+            normalized = normalize_issn(candidate or "")
+            if normalized and normalized not in crossref_issns:
+                crossref_issns.append(normalized)
+        run_crossref = st.button("Ambil dari Crossref", disabled=not bool(crossref_issns))
         run_oai = st.button("Ambil dari OAI-PMH", disabled=not bool(chosen["oai_endpoint"]))
         if run_crossref:
             try:
                 with st.spinner("Mengambil metadata Crossref..."):
-                    n = crossref_records(crossref_issn, int(max_records), mailto.strip())
-                st.success(f"Selesai. {n:,} rekaman diproses (rekaman tanpa DOI memakai kunci deduplikasi lokal).")
+                    n = 0
+                    per_issn_limit = max(1, int(max_records) // max(1, len(crossref_issns)))
+                    for one_issn in crossref_issns:
+                        n += crossref_records(one_issn, per_issn_limit, mailto.strip())
+                st.success(f"Selesai. {n:,} rekaman diproses dari {len(crossref_issns)} ISSN (rekaman tanpa DOI memakai kunci deduplikasi lokal).")
                 st.rerun()
             except Exception as e:
                 st.error(f"Gagal mengambil Crossref: {e}")
@@ -477,12 +708,13 @@ with tab_ingest:
 with tab_about:
     st.subheader("Cakupan dan batasan")
     st.markdown("""
-- **Katalog jurnal:** dapat diimpor bertahap dari direktori publik GARUDA; data katalog menyimpan nama, ISSN/E-ISSN, penerbit, subjek, dan tautan profil jika tersedia.
-- **Crossref:** mengambil metadata artikel berdasarkan ISSN jurnal.
+- **Katalog jurnal:** sinkronisasi otomatis bertahap dari GARUDA dan OpenAlex (filter country_code Indonesia, type journal); posisi batch disimpan di database dan data dicocokkan berdasarkan ISSN untuk mengurangi duplikasi. Kegagalan HTTP/XML/HTML ditampilkan dan tidak boleh menggeser checkpoint.
+- **Crossref:** mengambil metadata artikel berdasarkan ISSN dan E-ISSN jurnal. OpenAlex menjadi sumber penemuan katalog tambahan; metadata artikel OpenAlex belum otomatis dipanen dalam versi ini.
 - **OAI-PMH:** mengambil metadata `oai_dc` dari endpoint resmi jurnal yang menyediakannya.
 - **Dedupikasi:** DOI digunakan sebagai kunci utama; rekaman tanpa DOI memakai sidik metadata sederhana.
 - **Penyimpanan:** PostgreSQL direkomendasikan untuk deployment. SQLite hanya untuk uji lokal.
-- **Penting:** aplikasi ini tidak menganggap semua artikel berafiliasi Indonesia sebagai artikel dari jurnal Indonesia. Status Indonesia ditentukan melalui katalog jurnal yang dikurasi.
+- **Keandalan**: permintaan HTTP memakai timeout dan retry untuk gangguan sementara (429/5xx/network); kegagalan sinkronisasi ditampilkan dan checkpoint hanya diperbarui setelah halaman berhasil diproses.
+- **Penting:** tidak ada satu direktori publik yang menjamin seluruh jurnal Indonesia. GARUDA dan OpenAlex saling melengkapi tetapi tetap dapat memiliki cakupan berbeda. SINTA, Indonesia OneSearch, DOAJ, ISSN Portal, Google Scholar, dan layanan lain tidak otomatis tercakup tanpa API/izin/endpoint yang sesuai.
 - **Target 100 ribu+** adalah target bertahap, bukan jumlah yang otomatis tersedia setelah deploy. Jumlah aktual tergantung katalog ISSN/OAI-PMH, metadata yang tersedia, kuota penyimpanan, dan batas sumber.
     """)
     st.code("DATABASE_URL = postgresql://USER:PASSWORD@HOST:5432/DATABASE", language="text")
