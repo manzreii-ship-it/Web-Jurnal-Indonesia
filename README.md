@@ -28,3 +28,14 @@ Upload seluruh isi ZIP ke root repository Streamlit yang sama dan timpa file lam
 
 ## Batasan pengujian
 Sintaks Python dan struktur ZIP diperiksa secara lokal. Keberhasilan pengambilan tetap bergantung pada ketersediaan API Crossref, endpoint OAI-PMH masing-masing jurnal, validitas ISSN, dan batas akses layanan. Tidak ada aplikasi yang dapat menjamin API pihak ketiga selalu bebas gangguan.
+
+
+## Patch V4 — Manual Harvest Fix
+
+- Memperbaiki `normalize_issn()` agar aman untuk ISSN bertipe teks, integer, float, `None`, dan nilai kosong/NaN.
+- Memperbaiki validasi endpoint OAI-PMH saat nilai database kosong/NaN.
+- Memperkuat pembacaan field Crossref agar metadata list maupun string diproses dengan benar.
+- Memperkuat penanganan DOI kosong/NaN saat penyimpanan artikel.
+- Tidak menghapus atau mereset database dan antrean sinkronisasi yang sudah ada.
+
+Catatan: patch ini memperbaiki bug lokal yang terlihat pada traceback. Ketersediaan Crossref/OAI-PMH tetap bergantung pada server sumber dan jaringan; tidak ada aplikasi yang dapat menjamin server eksternal selalu bebas HTTP 500.

@@ -197,7 +197,24 @@ def migrate_journal_sources():
 migrate_journal_sources()
 
 def normalize_issn(value):
-    return re.sub(r"[^0-9Xx]", "", value or "").upper()
+    """Normalize ISSN values safely across strings, numbers, pandas NA and blanks."""
+    if value is None:
+        return ""
+    try:
+        if pd.isna(value):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    # Numeric ISSNs can arrive from CSV/SQLite as int/float. Never pass them
+    # directly to re.sub; convert first and remove a trailing .0 from floats.
+    if isinstance(value, float) and value.is_integer():
+        value = str(int(value))
+    else:
+        value = str(value)
+    value = value.strip()
+    if value.lower() in {"", "none", "nan", "nat", "<na>", "null"}:
+        return ""
+    return re.sub(r"[^0-9Xx]", "", value).upper()
 
 def format_crossref_issn(value):
     """Crossref's ISSN filter expects the canonical 4-4 form (e.g. 1234-567X)."""
@@ -207,7 +224,12 @@ def format_crossref_issn(value):
     raise ValueError(f"ISSN tidak valid untuk Crossref: {value!r}")
 
 def save_article(record):
-    doi = (record.get("doi") or "").strip().lower()
+    raw_doi = record.get("doi")
+    try:
+        doi_missing = raw_doi is None or bool(pd.isna(raw_doi))
+    except (TypeError, ValueError):
+        doi_missing = raw_doi is None
+    doi = "" if doi_missing else str(raw_doi).strip().lower()
     if not doi:
         # Use a stable fallback key for records without DOI.
         import hashlib
@@ -223,7 +245,7 @@ def save_article(record):
         "authors": record.get("authors") or "",
         "publication_year": record.get("publication_year"),
         "journal": record.get("journal") or "",
-        "issn": normalize_issn(record.get("issn") or ""),
+        "issn": normalize_issn(record.get("issn")),
         "publisher": record.get("publisher") or "",
         "abstract": record.get("abstract") or "",
         "article_url": record.get("article_url") or "",
@@ -254,6 +276,7 @@ def crossref_records(issn, max_records, mailto):
     crossref_issn = format_crossref_issn(normalized)
     if int(max_records) <= 0:
         return 0
+    mailto = str(mailto or "").strip()
     headers = {"User-Agent": f"JurnalScope/4.4 (mailto:{mailto})" if mailto else "JurnalScope/4.4 (academic metadata harvester)"}
     state_key = "crossref_v2_cursor_" + normalized
     cursor = get_sync_state(state_key, "*")
@@ -299,9 +322,14 @@ def crossref_records(issn, max_records, mailto):
             set_sync_state(state_key, "DONE")
             break
 
+        def first_value(value):
+            if isinstance(value, (list, tuple)):
+                return str(value[0]).strip() if value and value[0] is not None else ""
+            return str(value).strip() if value is not None else ""
+
         for item in items:
-            title = (item.get("title") or [""])[0]
-            journal = (item.get("container-title") or [""])[0]
+            title = first_value(item.get("title"))
+            journal = first_value(item.get("container-title"))
             authors = "; ".join(
                 " ".join(x for x in [author.get("given"), author.get("family")] if x)
                 for author in (item.get("author") or [])
@@ -318,7 +346,7 @@ def crossref_records(issn, max_records, mailto):
             except (TypeError, ValueError):
                 year = None
             abstract = re.sub(r"<[^>]+>", " ", item.get("abstract") or "")
-            item_issn = (item.get("ISSN") or [crossref_issn])[0]
+            item_issn = first_value(item.get("ISSN")) or crossref_issn
             save_article({
                 "doi": item.get("DOI"), "title": title, "authors": authors,
                 "publication_year": year, "journal": journal, "issn": item_issn,
@@ -339,7 +367,12 @@ def crossref_records(issn, max_records, mailto):
     return processed
 
 def oai_records(endpoint, max_records):
-    endpoint = (endpoint or "").strip()
+    # DataFrame cells may contain NaN/NA instead of an empty string.
+    try:
+        endpoint_missing = endpoint is None or bool(pd.isna(endpoint))
+    except (TypeError, ValueError):
+        endpoint_missing = endpoint is None
+    endpoint = "" if endpoint_missing else str(endpoint).strip()
     if not endpoint.startswith(("https://", "http://")):
         raise ValueError("Endpoint OAI-PMH tidak valid: harus diawali http:// atau https://.")
     if int(max_records) <= 0:
