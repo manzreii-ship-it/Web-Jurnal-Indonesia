@@ -564,6 +564,80 @@ def harvest_catalog_crossref_batch(journal_limit=3, records_per_journal=100, mai
         journal_count += 1
     return {"journals": journal_count, "records": record_count, "done": False}
 
+
+
+def reconstruct_abstract(inverted):
+    if not isinstance(inverted, dict):
+        return ""
+    words = []
+    for word, positions in inverted.items():
+        for pos in positions or []:
+            words.append((int(pos), word))
+    return " ".join(word for _, word in sorted(words))
+
+def search_indonesian_articles(keyword, year_min, year_max, limit):
+    """Search OpenAlex directly across Indonesian journal sources; no journal setup required."""
+    collected = []
+    page = 1
+    while len(collected) < int(limit):
+        per_page = min(100, int(limit) - len(collected))
+        filters = [
+            "primary_location.source.country_code:ID",
+            "type:article",
+            f"from_publication_date:{int(year_min)}-01-01",
+            f"to_publication_date:{int(year_max)}-12-31",
+        ]
+        params = {
+            "filter": ",".join(filters),
+            "per-page": per_page,
+            "page": page,
+            "sort": "publication_date:desc",
+            "select": "id,doi,title,publication_year,publication_date,authorships,primary_location,best_oa_location,open_access,ids,abstract_inverted_index",
+        }
+        if keyword.strip():
+            params["search"] = keyword.strip()
+        response = get_with_retry(f"{OPENALEX_API}/works", params=params, timeout=45)
+        payload = response.json()
+        items = payload.get("results", [])
+        if not items:
+            break
+        for item in items:
+            source = (item.get("primary_location") or {}).get("source") or {}
+            journal = source.get("display_name") or ""
+            authors = []
+            for authorship in item.get("authorships") or []:
+                author = (authorship.get("author") or {}).get("display_name")
+                if author:
+                    authors.append(author)
+            best = item.get("best_oa_location") or {}
+            pdf_url = best.get("pdf_url") or ""
+            landing = best.get("landing_page_url") or item.get("doi") or item.get("id") or ""
+            doi = (item.get("doi") or "").replace("https://doi.org/", "")
+            issn_values = source.get("issn") or []
+            record = {
+                "title": item.get("title") or "",
+                "authors": "; ".join(authors),
+                "year": item.get("publication_year"),
+                "journal": journal,
+                "issn": "; ".join(issn_values),
+                "publisher": source.get("host_organization_name") or "",
+                "doi": doi,
+                "article_url": landing,
+                "pdf_url": pdf_url,
+                "source": "OpenAlex — jurnal Indonesia",
+                "abstract": reconstruct_abstract(item.get("abstract_inverted_index")),
+                "open_access": bool((item.get("open_access") or {}).get("is_oa")),
+            }
+            collected.append(record)
+            save_article({**record, "publication_year": record["year"]})
+            if len(collected) >= int(limit):
+                break
+        if len(items) < per_page:
+            break
+        page += 1
+        time.sleep(0.15)
+    return pd.DataFrame(collected)
+
 def query_df(sql, params=None):
     with engine.connect() as conn:
         return pd.read_sql(text(sql), conn, params=params or {})
@@ -574,44 +648,48 @@ with engine.connect() as conn:
 
 m1, m2, m3 = st.columns(3)
 m1.metric("Artikel tersimpan", f"{total:,}")
-m2.metric("Sumber jurnal", f"{sources_total:,}")
+m2.metric("Jurnal terindeks lokal", f"{sources_total:,}")
 m3.metric("Database", "PostgreSQL" if engine.dialect.name == "postgresql" else "SQLite lokal")
 
-tab_search, tab_sources, tab_ingest, tab_about = st.tabs(["🔎 Cari artikel", "📖 Daftar jurnal", "⬇️ Ambil metadata", "ℹ️ Tentang"])
+tab_search, tab_sources, tab_ingest, tab_about = st.tabs(["🔎 Cari & Unduh", "📚 Katalog (otomatis)", "⚙️ Pengaturan lanjutan", "ℹ️ Tentang"])
 
 with tab_search:
-    st.subheader("Pencarian database")
-    c1,c2,c3 = st.columns([2,1,1])
-    keyword = c1.text_input("Kata kunci judul / abstrak / penulis")
-    year_min = c2.number_input("Tahun mulai", min_value=1900, max_value=2100, value=2015)
-    year_max = c3.number_input("Tahun akhir", min_value=1900, max_value=2100, value=2026)
-    journal_filter = st.text_input("Filter nama jurnal (opsional)")
-    limit = st.selectbox("Jumlah hasil", [50,100,250,500,1000], index=1)
-    if st.button("Cari artikel", type="primary"):
-        clauses, params = [], {"lim": int(limit), "y1": int(year_min), "y2": int(year_max)}
-        clauses.append("(publication_year IS NULL OR publication_year BETWEEN :y1 AND :y2)")
-        if keyword.strip():
-            clauses.append("(LOWER(title) LIKE :kw OR LOWER(authors) LIKE :kw OR LOWER(abstract) LIKE :kw)")
-            params["kw"] = f"%{keyword.strip().lower()}%"
-        if journal_filter.strip():
-            clauses.append("LOWER(journal) LIKE :journal")
-            params["journal"] = f"%{journal_filter.strip().lower()}%"
-        sql = "SELECT title, authors, publication_year AS year, journal, issn, publisher, doi, article_url, source, abstract FROM articles WHERE " + " AND ".join(clauses) + " ORDER BY publication_year DESC LIMIT :lim"
-        df = query_df(sql, params)
-        st.session_state["results"] = df
+    st.subheader("Cari & Unduh Jurnal Indonesia")
+    st.caption("Cari langsung di indeks publik jurnal Indonesia. Tidak perlu memilih jurnal, ISSN, atau menambahkan sumber secara manual.")
+    c1, c2, c3 = st.columns([2, 1, 1])
+    keyword = c1.text_input("Kata kunci artikel", placeholder="Contoh: teknologi pendidikan, kesehatan, jaringan komputer")
+    year_min = c2.number_input("Dari tahun", min_value=1900, max_value=2100, value=2015)
+    year_max = c3.number_input("Sampai tahun", min_value=1900, max_value=2100, value=2026)
+    limit = st.selectbox("Maksimal hasil", [25, 50, 100, 200], index=1)
+    if year_min > year_max:
+        st.warning("Tahun awal tidak boleh lebih besar dari tahun akhir.")
+    elif st.button("🔎 Cari artikel Indonesia", type="primary", disabled=year_min > year_max):
+        try:
+            with st.spinner("Mencari di indeks jurnal Indonesia dan menyimpan metadata..."):
+                found = search_indonesian_articles(keyword, int(year_min), int(year_max), int(limit))
+            st.session_state["results"] = found
+            st.success(f"Selesai. {len(found):,} artikel ditemukan dari indeks jurnal Indonesia.")
+        except Exception as exc:
+            st.error(f"Pencarian gagal: {exc}")
+            st.info("Coba lagi beberapa saat. Gangguan API tidak menghapus data yang sudah tersimpan.")
     if "results" in st.session_state:
         df = st.session_state["results"]
-        st.caption(f"{len(df):,} hasil ditampilkan")
-        st.dataframe(df.drop(columns=["abstract"], errors="ignore"), use_container_width=True, hide_index=True)
+        st.caption(f"{len(df):,} hasil · artikel dengan tautan PDF terbuka dapat dibuka langsung")
+        show_cols = [c for c in ["title", "authors", "year", "journal", "issn", "publisher", "doi", "pdf_url", "article_url", "source"] if c in df.columns]
+        st.dataframe(df[show_cols], use_container_width=True, hide_index=True)
         if not df.empty:
-            st.download_button("⬇️ Unduh CSV", df.to_csv(index=False).encode("utf-8-sig"),
-                               "jurnalscope_hasil.csv", "text/csv")
+            csv_df = df.copy()
+            st.download_button("⬇️ Unduh hasil CSV", csv_df.to_csv(index=False).encode("utf-8-sig"), "jurnalscope_hasil.csv", "text/csv")
             xbuf = io.BytesIO()
             with pd.ExcelWriter(xbuf, engine="openpyxl") as writer:
-                df.to_excel(writer, index=False, sheet_name="Artikel")
-            st.download_button("⬇️ Unduh Excel", xbuf.getvalue(),
-                               "jurnalscope_hasil.xlsx",
-                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                csv_df.to_excel(writer, index=False, sheet_name="Artikel Indonesia")
+            st.download_button("⬇️ Unduh hasil Excel", xbuf.getvalue(), "jurnalscope_hasil.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            pdf_rows = df[df.get("pdf_url", pd.Series(dtype=str)).fillna("").astype(str).str.startswith("http") ] if "pdf_url" in df.columns else pd.DataFrame()
+            if not pdf_rows.empty:
+                st.markdown("**PDF akses terbuka yang tersedia:**")
+                for row in pdf_rows.head(30).itertuples():
+                    st.markdown(f"- [{str(row.title)[:140]}]({row.pdf_url})")
+            st.caption("Tidak semua artikel menyediakan PDF gratis. Jika kolom PDF kosong, tautan artikel/DOI tetap disediakan; aplikasi tidak melewati paywall atau batas akses penerbit.")
 
 with tab_sources:
     st.subheader("Katalog jurnal Indonesia")
@@ -708,6 +786,7 @@ with tab_ingest:
 with tab_about:
     st.subheader("Cakupan dan batasan")
     st.markdown("""
+- **Pencarian satu langkah:** tab Cari & Unduh mencari langsung melalui OpenAlex dengan filter sumber jurnal berkode negara Indonesia; pengguna tidak perlu memilih jurnal atau mengisi ISSN. Tautan PDF hanya tersedia untuk artikel yang memang menyediakan lokasi akses terbuka.
 - **Katalog jurnal:** sinkronisasi otomatis bertahap dari GARUDA dan OpenAlex (filter country_code Indonesia, type journal); posisi batch disimpan di database dan data dicocokkan berdasarkan ISSN untuk mengurangi duplikasi. Kegagalan HTTP/XML/HTML ditampilkan dan tidak boleh menggeser checkpoint.
 - **Crossref:** mengambil metadata artikel berdasarkan ISSN dan E-ISSN jurnal. OpenAlex menjadi sumber penemuan katalog tambahan; metadata artikel OpenAlex belum otomatis dipanen dalam versi ini.
 - **OAI-PMH:** mengambil metadata `oai_dc` dari endpoint resmi jurnal yang menyediakannya.
