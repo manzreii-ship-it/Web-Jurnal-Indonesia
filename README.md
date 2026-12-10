@@ -1,31 +1,62 @@
-# Web Scraping Jurnal Indonesia — Manz, X TKJ
+# JurnalScope V4 — Database Jurnal Indonesia
 
-## Isi proyek
-- `app.py`: aplikasi web pencarian dan pengumpulan metadata artikel jurnal.
-- `requirements.txt`: daftar library Python.
-- `Laporan_Web_Scraping_Jurnal_Indonesia.pdf`: laporan tugas.
-
-## Menjalankan lewat HP Android (Google Colab)
-1. Buka https://colab.research.google.com/ lalu buat notebook baru.
-2. Upload `app.py` dan `requirements.txt` dari ZIP ini ke Colab.
-3. Jalankan:
-   ```python
-   !pip install -r requirements.txt
-   ```
-4. Streamlit membutuhkan server web. Cara termudah untuk demo lokal sementara adalah menjalankannya pada komputer; untuk link publik, deploy ke Streamlit Community Cloud dari repository GitHub.
-5. Buat repository GitHub, upload `app.py` dan `requirements.txt`.
-6. Buka https://share.streamlit.io/ , masuk dengan GitHub, pilih repository, branch, dan file `app.py`, lalu deploy.
-7. Setelah selesai, salin link aplikasi yang diberikan untuk dikumpulkan.
+JurnalScope V4 mengubah aplikasi dari pencarian langsung menjadi katalog metadata jurnal Indonesia yang disimpan ke database.
 
 ## Fitur
-- Cari metadata berdasarkan kata kunci.
-- Filter jenis artikel jurnal dan rentang tahun.
-- Opsi mengutamakan afiliasi Indonesia.
-- Menampilkan judul, penulis, tahun, nama jurnal, afiliasi, abstrak, DOI, dan URL.
-- Ekspor CSV dan Excel.
+- Katalog jurnal yang dikurasi (nama jurnal, ISSN, endpoint OAI-PMH).
+- Pengambilan metadata Crossref berdasarkan ISSN jurnal.
+- Pengambilan metadata OAI-PMH `oai_dc` dari endpoint resmi jurnal.
+- Database artikel, deduplikasi DOI, pencarian, filter tahun/nama jurnal.
+- Ekspor hasil ke CSV dan Excel.
+- Pengambilan bertahap dengan batas per proses.
 
-## Sumber dan batasan
-Aplikasi menggunakan Crossref REST API (`https://api.crossref.org/works`). Ini merupakan pengambilan metadata terstruktur (metadata harvesting), bukan menyalin isi penuh artikel. Data bergantung pada kelengkapan metadata yang disetor penerbit. Tidak semua rekaman mempunyai abstrak atau afiliasi. Hormati ketentuan layanan dan jangan mengirim permintaan berlebihan.
+## Penting tentang target 100.000+
+Angka 100.000+ adalah target pengumpulan bertahap, bukan data yang otomatis sudah tersedia. Aplikasi tidak mengklaim seluruh katalog GARUDA sudah diimpor. Kamu perlu memasukkan daftar jurnal Indonesia yang tervalidasi, lalu mengumpulkan metadata dari Crossref dan/atau endpoint OAI-PMH resmi yang disediakan masing-masing jurnal.
 
-## Uji coba
-Gunakan kata kunci `teknologi informasi`, rentang tahun 2018 sampai tahun sekarang, lalu tekan Cari jurnal. Cek satu DOI/URL hasil dengan membuka laman penerbit.
+Afiliasi penulis Indonesia **tidak** otomatis berarti jurnalnya jurnal Indonesia. V4 menggunakan katalog jurnal yang dikurasi agar cakupan lebih tepat.
+
+## Jalankan lokal
+1. Ekstrak ZIP.
+2. Pasang Python 3.10+.
+3. Jalankan:
+   ```bash
+   pip install -r requirements.txt
+   streamlit run app.py
+   ```
+4. SQLite lokal akan dibuat otomatis sebagai `jurnalscope_v4.db`.
+
+SQLite lokal cocok untuk percobaan, bukan penyimpanan permanen di hosting Streamlit Community Cloud.
+
+## Deploy dengan database persisten
+Untuk deployment, siapkan PostgreSQL yang mengizinkan koneksi dari aplikasi. Tambahkan secret `DATABASE_URL` pada pengaturan Secrets hosting:
+
+```toml
+DATABASE_URL = "postgresql+psycopg://USER:PASSWORD@HOST:5432/DATABASE"
+```
+
+Jangan menaruh kredensial database di kode atau repository publik. Jangan mengirim secret ke chat.
+
+Setelah deploy, buka tab **Daftar jurnal**, masukkan jurnal yang sudah dipastikan Indonesia beserta ISSN dan/atau endpoint OAI-PMH. Lalu buka **Ambil metadata** dan jalankan satu sumber dalam batch kecil terlebih dahulu.
+
+## Sumber data dan etika penggunaan
+- Crossref REST API: https://api.crossref.org/
+- Dokumentasi Crossref: https://www.crossref.org/documentation/retrieve-metadata/rest-api/
+- GARUDA untuk membantu verifikasi jurnal Indonesia: https://garuda.kemdikbud.go.id/
+- OAI-PMH: gunakan endpoint publik resmi yang ditampilkan oleh situs jurnal terkait.
+
+Tidak ada scraper untuk endpoint privat, tidak ada bypass login/CAPTCHA, dan tidak ada klaim bahwa GARUDA menyediakan API bulk publik. Periksa syarat penggunaan setiap sumber dan gunakan jeda permintaan yang wajar.
+
+## Batasan versi ini
+- Belum ada impor otomatis massal dari seluruh GARUDA.
+- Belum ada crawler background/penjadwalan; tombol ingestion berjalan saat aplikasi aktif.
+- Pengambilan OAI-PMH menggunakan metadata format `oai_dc`; beberapa jurnal mungkin memakai format/struktur berbeda.
+- Crossref hanya mengembalikan rekaman yang terdaftar pada Crossref untuk ISSN yang diminta.
+- Jika proses besar terputus, jalankan kembali; DOI yang sama akan diperbarui/dideduplikasi. Untuk OAI-PMH yang sangat besar, proses dapat perlu diulang karena token belum disimpan permanen.
+- Skema DB disiapkan untuk PostgreSQL dan SQLite. Jika hosting memiliki batas waktu proses, jalankan batch lebih kecil.
+
+## Target pengembangan selanjutnya
+1. Impor katalog ISSN dari file CSV tervalidasi.
+2. Simpan checkpoint/resumption token agar ingestion bisa dilanjutkan otomatis.
+3. Worker terjadwal terpisah dari Streamlit.
+4. Statistik cakupan per jurnal dan status sumber.
+5. Pengayaan metadata dan validasi negara penerbit.

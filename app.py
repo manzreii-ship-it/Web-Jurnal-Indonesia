@@ -27,7 +27,7 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {
 .hero { padding:1.4rem 1.6rem; border-radius:18px;
         background:linear-gradient(120deg,#102a43,#087e8b);
         color:#ffffff !important; margin-bottom:1rem; }
-.hero h1, .hero p { color:#ffffff !important; opacity:1 !important; }
+.hero h1, .hero p { color:#ffffff !important; -webkit-text-fill-color:#ffffff !important; opacity:1 !important; text-shadow:none !important; }
 .hero h1 { margin:0; }
 .hero p { margin:.35rem 0 0; color:#e4f4f5 !important; }
 .card { background:#ffffff; border:1px solid #e4eaf1; border-radius:14px; padding:1rem; }
@@ -55,7 +55,9 @@ input::placeholder, textarea::placeholder { color:#64748b !important; opacity:1 
 [data-testid="stTabs"] [data-baseweb="tab-list"] { gap:.4rem; }
 [data-testid="stTabs"] [data-baseweb="tab"] { color:#334e68 !important; opacity:1 !important; }
 [data-testid="stTabs"] [aria-selected="true"] { color:#b4233c !important; }
-[data-testid="stDataFrame"], [data-testid="stTable"] { background:#ffffff !important; }
+[data-testid="stDataFrame"], [data-testid="stTable"] { background:#ffffff !important; color:#172b4d !important; opacity:1 !important; }
+[data-testid="stDataFrame"] *, [data-testid="stTable"] *, [data-testid="stDataFrame"] canvas { opacity:1 !important; }
+[data-testid="stDataFrame"] [role="gridcell"], [data-testid="stDataFrame"] [role="columnheader"] { color:#172b4d !important; }
 [data-testid="stAlert"] p { color:#243b53 !important; }
 .stButton button, .stDownloadButton button { opacity:1 !important; }
 @media (max-width: 640px) {
@@ -66,7 +68,7 @@ input::placeholder, textarea::placeholder { color:#64748b !important; opacity:1 
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="hero"><h1>📚 JurnalScope V4</h1><p>Database metadata jurnal Indonesia · pencarian, kurasi sumber, dan ekspor</p></div>', unsafe_allow_html=True)
+st.markdown('<div class="hero" style="padding:1.4rem 1.6rem;border-radius:18px;background:linear-gradient(120deg,#102a43,#087e8b);margin-bottom:1rem;color:#ffffff;"><h1 style="margin:0;color:#ffffff !important;-webkit-text-fill-color:#ffffff !important;opacity:1 !important;">📚 JurnalScope V4</h1><p style="margin:.35rem 0 0;color:#ffffff !important;-webkit-text-fill-color:#ffffff !important;opacity:1 !important;font-weight:500;">Database metadata jurnal Indonesia · pencarian, kurasi sumber, dan ekspor</p></div>', unsafe_allow_html=True)
 
 # Database: PostgreSQL is recommended for deployment. SQLite is for local testing only.
 DB_URL = st.secrets.get("DATABASE_URL", os.getenv("DATABASE_URL", "sqlite:///jurnalscope_v4.db"))
@@ -274,7 +276,7 @@ with tab_search:
     if "results" in st.session_state:
         df = st.session_state["results"]
         st.caption(f"{len(df):,} hasil ditampilkan")
-        st.dataframe(df.drop(columns=["abstract"], errors="ignore"), use_container_width=True, hide_index=True)
+        st.dataframe(df.drop(columns=["abstract"], errors="ignore"), use_container_width=True, hide_index=True, theme="light")
         if not df.empty:
             st.download_button("⬇️ Unduh CSV", df.to_csv(index=False).encode("utf-8-sig"),
                                "jurnalscope_hasil.csv", "text/csv")
@@ -306,7 +308,7 @@ with tab_sources:
                 st.success("Jurnal disimpan.")
                 st.rerun()
     src = query_df("SELECT id,journal_title,issn,oai_endpoint,country_note FROM journal_sources ORDER BY journal_title")
-    st.dataframe(src, use_container_width=True, hide_index=True)
+    st.dataframe(src, use_container_width=True, hide_index=True, theme="light")
     if not src.empty:
         st.download_button("Unduh template/katalog jurnal CSV", src.to_csv(index=False).encode("utf-8-sig"),
                            "katalog_jurnal_indonesia.csv", "text/csv")
