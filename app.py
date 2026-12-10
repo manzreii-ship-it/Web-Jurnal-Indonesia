@@ -83,14 +83,14 @@ CURRENT_YEAR = date.today().year
 
 CATEGORY_TERMS = {
     "Semua bidang": "",
-    "Teknik Komputer & Jaringan": "jaringan komputer OR computer network OR network security",
-    "Teknologi Informasi": "teknologi informasi OR information technology",
-    "Keamanan Siber": "keamanan siber OR cybersecurity OR information security",
-    "Pemrograman & Sistem Informasi": "pemrograman OR programming OR sistem informasi",
-    "Pendidikan": "pendidikan OR education",
-    "Kesehatan": "kesehatan OR health",
-    "Ekonomi & Bisnis": "ekonomi OR bisnis OR economics OR business",
-    "Kecerdasan Buatan": "kecerdasan buatan OR artificial intelligence OR machine learning",
+    "Teknik Komputer & Jaringan": "jaringan komputer",
+    "Teknologi Informasi": "teknologi informasi",
+    "Keamanan Siber": "keamanan siber",
+    "Pemrograman & Sistem Informasi": "sistem informasi",
+    "Pendidikan": "pendidikan",
+    "Kesehatan": "kesehatan",
+    "Ekonomi & Bisnis": "ekonomi bisnis",
+    "Kecerdasan Buatan": "kecerdasan buatan",
 }
 
 def strip_html(value):
@@ -149,14 +149,14 @@ def search_crossref(keyword, category, year_start, year_end, limit):
             f"until-pub-date:{year_end}-12-31"
         ),
         "rows": limit,
-        "select": "DOI,title,author,affiliation,published,published-print,published-online,created,"
-                  "container-title,URL,abstract,type,publisher",
         "sort": "relevance",
         "order": "desc",
     }
-    headers = {"User-Agent": "JurnalScopeStudentProject/3.0 (educational metadata search)"}
+    headers = {"User-Agent": "JurnalScopeStudentProject/3.1 (educational metadata search)"}
     response = requests.get(API_URL, params=params, headers=headers, timeout=35)
-    response.raise_for_status()
+    if not response.ok:
+        detail = (response.text or "Tidak ada detail dari server.")[:1200]
+        raise RuntimeError(f"Crossref HTTP {response.status_code}: {detail}")
     payload = response.json()
     message = payload.get("message", {})
     rows = [extract_record(item) for item in message.get("items", [])]
@@ -245,6 +245,8 @@ if search_clicked:
             st.error("Permintaan ke Crossref terlalu lama. Periksa koneksi lalu coba lagi.")
         except requests.RequestException as exc:
             st.error(f"Tidak dapat mengambil data dari Crossref: {exc}")
+        except RuntimeError as exc:
+            st.error(f"Crossref menolak permintaan: {exc}")
         except (ValueError, KeyError) as exc:
             st.error(f"Format data dari sumber tidak dapat dibaca: {exc}")
 
