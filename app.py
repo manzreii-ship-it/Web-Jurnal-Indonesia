@@ -1,357 +1,316 @@
 import io
+import os
 import re
-from datetime import date
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 
 import pandas as pd
 import requests
 import streamlit as st
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
 
-# JurnalScope V3 Professional
-# Sumber metadata: Crossref REST API
-
-st.set_page_config(
-    page_title="JurnalScope | Pencarian Jurnal",
-    page_icon="📚",
-    layout="wide",
-    initial_sidebar_state="collapsed",
-)
+st.set_page_config(page_title="JurnalScope V4", page_icon="📚", layout="wide")
 
 st.markdown("""
 <style>
-:root {
-    --ink: #14263d;
-    --muted: #62748a;
-    --line: #e3eaf2;
-    --panel: #ffffff;
-    --accent: #087e8b;
-}
-.stApp { background: #f4f7fb; color: var(--ink); }
-[data-testid="stHeader"] { background: rgba(244,247,251,.94); }
-.block-container { max-width: 1320px; padding: 1.3rem 1.5rem 3rem; }
-#MainMenu, footer { visibility: hidden; }
-.hero {
-    background: linear-gradient(120deg,#102a43 0%,#176b87 58%,#279b91 100%);
-    border-radius: 24px; padding: 2rem 2.1rem; color: white;
-    margin: .2rem 0 1.25rem; box-shadow: 0 12px 30px rgba(16,42,67,.13);
-}
-.hero h1 { color: white !important; font-size: clamp(2rem,5vw,3rem); margin: 0 0 .45rem; }
-.hero p { color: #e4f4f5 !important; font-size: 1.03rem; margin: 0; line-height: 1.65; }
-.eyebrow { color: #b9e7e5; text-transform: uppercase; letter-spacing: .12em; font-size: .75rem; font-weight: 700; margin-bottom: .55rem; }
-.panel {
-    background: white; border: 1px solid var(--line); border-radius: 18px;
-    padding: 1.15rem 1.25rem; margin: .7rem 0 1rem;
-    box-shadow: 0 4px 16px rgba(16,42,67,.045);
-}
-.panel-title { color: var(--ink); font-size: 1.2rem; font-weight: 750; margin-bottom: .2rem; }
-.panel-subtitle { color: var(--muted); font-size: .9rem; margin-bottom: .8rem; }
-div[data-testid="stMetric"] {
-    background: white; border: 1px solid var(--line); padding: 13px 15px;
-    border-radius: 15px; box-shadow: 0 3px 12px rgba(16,42,67,.04);
-}
-div[data-testid="stMetricLabel"] p { color: var(--muted); }
-.stButton button, .stDownloadButton button, .stLinkButton a {
-    border-radius: 11px !important; font-weight: 650 !important; min-height: 2.7rem;
-}
-.stButton button[kind="primary"] { background: #087e8b; border-color: #087e8b; }
-a { color: #087e8b !important; }
-div[data-testid="stTabs"] button { font-weight: 650; }
-div[data-testid="stDataFrame"] { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-.result-card {
-    background: white; border: 1px solid var(--line); border-radius: 14px;
-    padding: 1rem 1.1rem; margin: .55rem 0;
-}
-.result-card h4 { color: #14263d; font-size: 1rem; margin: 0 0 .45rem; line-height: 1.45; }
-.result-meta { color: #62748a; font-size: .86rem; line-height: 1.6; }
-.badge {
-    display: inline-block; background: #e7f5f4; color: #087e8b;
-    padding: .18rem .55rem; border-radius: 20px; font-size: .75rem; font-weight: 700;
-}
-.note { color: #62748a; font-size: .86rem; line-height: 1.65; }
-@media (max-width: 700px) {
-    .block-container { padding: .75rem .75rem 2rem; }
-    .hero { padding: 1.35rem 1.2rem; border-radius: 18px; }
-    .hero p { font-size: .94rem; }
-    .panel { padding: .95rem; border-radius: 15px; }
-    div[data-testid="stMetric"] { padding: 10px; }
-    div[data-testid="stMetricValue"] { font-size: 1.45rem; }
-}
+.stApp {background:#f4f7fb}
+.block-container {max-width:1200px;padding-top:1.5rem}
+.hero {padding:1.4rem 1.6rem;border-radius:18px;background:linear-gradient(120deg,#102a43,#087e8b);color:white;margin-bottom:1rem}
+.hero h1 {margin:0;color:white}
+.hero p {margin:.35rem 0 0;color:#e4f4f5}
+.card {background:white;border:1px solid #e4eaf1;border-radius:14px;padding:1rem}
+.small {color:#61758a;font-size:.9rem}
 </style>
 """, unsafe_allow_html=True)
 
-API_URL = "https://api.crossref.org/works"
-CURRENT_YEAR = date.today().year
+st.markdown('<div class="hero"><h1>📚 JurnalScope V4</h1><p>Database metadata jurnal Indonesia · pencarian, kurasi sumber, dan ekspor</p></div>', unsafe_allow_html=True)
 
-CATEGORY_TERMS = {
-    "Semua bidang": "",
-    "Teknik Komputer & Jaringan": "jaringan komputer",
-    "Teknologi Informasi": "teknologi informasi",
-    "Keamanan Siber": "keamanan siber",
-    "Pemrograman & Sistem Informasi": "sistem informasi",
-    "Pendidikan": "pendidikan",
-    "Kesehatan": "kesehatan",
-    "Ekonomi & Bisnis": "ekonomi bisnis",
-    "Kecerdasan Buatan": "kecerdasan buatan",
-}
+# Database: PostgreSQL is recommended for deployment. SQLite is for local testing only.
+DB_URL = st.secrets.get("DATABASE_URL", os.getenv("DATABASE_URL", "sqlite:///jurnalscope_v4.db"))
+if DB_URL.startswith("postgres://"):
+    DB_URL = DB_URL.replace("postgres://", "postgresql://", 1)
 
-def strip_html(value):
-    if not value:
-        return ""
-    value = re.sub(r"<[^>]+>", " ", str(value))
-    return re.sub(r"\s+", " ", value).strip()
+@st.cache_resource
+def get_engine(url: str) -> Engine:
+    return create_engine(url, pool_pre_ping=True, future=True)
 
-def get_first(item, key):
-    values = item.get(key) or []
-    return values[0] if values else ""
+engine = get_engine(DB_URL)
 
-def extract_year(item):
-    for key in ("published-print", "published-online", "published", "created"):
-        parts = (item.get(key) or {}).get("date-parts") or []
-        if parts and parts[0]:
-            return parts[0][0]
-    return ""
-
-def extract_record(item):
-    author_names, affiliations = [], []
-    for author in item.get("author") or []:
-        name = " ".join(x for x in [author.get("given", ""), author.get("family", "")] if x).strip()
-        if name:
-            author_names.append(name)
-        for aff in author.get("affiliation") or []:
-            if aff.get("name"):
-                affiliations.append(aff["name"])
-    affiliations = list(dict.fromkeys(affiliations))
-    doi = item.get("DOI", "")
-    return {
-        "Judul": get_first(item, "title"),
-        "Penulis": "; ".join(author_names),
-        "Tahun": extract_year(item),
-        "Nama Jurnal": get_first(item, "container-title"),
-        "Afiliasi": "; ".join(affiliations),
-        "Abstrak": strip_html(item.get("abstract", "")),
-        "DOI": doi,
-        "URL": item.get("URL") or (f"https://doi.org/{doi}" if doi else ""),
-        "Penerbit": item.get("publisher", ""),
-        "Jenis": item.get("type", ""),
-    }
-
-@st.cache_data(ttl=900, show_spinner=False)
-def search_crossref(keyword, category, year_start, year_end, limit):
-    query = keyword.strip()
-    category_term = CATEGORY_TERMS.get(category, "")
-    if category_term:
-        query = f"{query} {category_term}".strip() if query else category_term
-
-    params = {
-        "query.bibliographic": query,
-        "filter": (
-            f"type:journal-article,"
-            f"from-pub-date:{year_start}-01-01,"
-            f"until-pub-date:{year_end}-12-31"
-        ),
-        "rows": limit,
-        "sort": "relevance",
-        "order": "desc",
-    }
-    headers = {"User-Agent": "JurnalScopeStudentProject/3.1 (educational metadata search)"}
-    response = requests.get(API_URL, params=params, headers=headers, timeout=35)
-    if not response.ok:
-        detail = (response.text or "Tidak ada detail dari server.")[:1200]
-        raise RuntimeError(f"Crossref HTTP {response.status_code}: {detail}")
-    payload = response.json()
-    message = payload.get("message", {})
-    rows = [extract_record(item) for item in message.get("items", [])]
-    return rows, message.get("total-results", 0)
-
-def is_indonesia_affiliation(record):
-    return "indonesia" in (record.get("Afiliasi") or "").lower()
-
-if "records" not in st.session_state:
-    st.session_state.records = []
-if "total_results" not in st.session_state:
-    st.session_state.total_results = 0
-if "search_history" not in st.session_state:
-    st.session_state.search_history = []
-if "last_search" not in st.session_state:
-    st.session_state.last_search = {}
-
-st.markdown("""
-<div class="hero">
-  <div class="eyebrow">Riset akademik • X TKJ</div>
-  <h1>📚 JurnalScope</h1>
-  <p>Temukan, tinjau, dan kumpulkan metadata artikel jurnal melalui Crossref REST API.
-  Mulai pencarian langsung dari halaman ini.</p>
-</div>
-""", unsafe_allow_html=True)
-
-st.markdown('<div class="panel"><div class="panel-title">🔎 Pencarian artikel jurnal</div>'
-            '<div class="panel-subtitle">Atur kata kunci dan filter, lalu jalankan pencarian.</div>',
-            unsafe_allow_html=True)
-
-with st.form("search_form", clear_on_submit=False):
-    keyword = st.text_input(
-        "Kata kunci",
-        value=st.session_state.get("keyword_value", "teknologi informasi"),
-        placeholder="Contoh: jaringan komputer, keamanan siber, machine learning",
-        help="Masukkan topik atau istilah yang ingin dicari."
-    )
-    c1, c2 = st.columns(2)
-    with c1:
-        category = st.selectbox("Bidang ilmu", list(CATEGORY_TERMS.keys()), index=0)
-        year_start = st.number_input("Dari tahun", 1900, CURRENT_YEAR, max(1900, CURRENT_YEAR - 8))
-    with c2:
-        affiliation_filter = st.selectbox(
-            "Filter afiliasi",
-            ["Semua hasil", "Afiliasi menyebut Indonesia", "Afiliasi tercantum"],
+def init_db():
+    with engine.begin() as conn:
+        conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS journal_sources (
+            id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+            journal_title TEXT NOT NULL,
+            issn TEXT,
+            oai_endpoint TEXT,
+            country_note TEXT DEFAULT 'Indonesia',
+            created_at TEXT
         )
-        year_end = st.number_input("Sampai tahun", 1900, CURRENT_YEAR, CURRENT_YEAR)
-    limit = st.select_slider("Jumlah metadata yang diminta", options=[10, 20, 25, 50, 75, 100], value=25)
-    search_clicked = st.form_submit_button("🚀 Cari artikel jurnal", type="primary", use_container_width=True)
-
-st.markdown('</div>', unsafe_allow_html=True)
-
-if search_clicked:
-    st.session_state.keyword_value = keyword
-    if year_start > year_end:
-        st.error("Tahun awal tidak boleh lebih besar daripada tahun akhir.")
-    elif not keyword.strip() and category == "Semua bidang":
-        st.warning("Masukkan kata kunci atau pilih bidang ilmu terlebih dahulu.")
-    else:
-        try:
-            with st.spinner("Menghubungi Crossref dan mengolah metadata..."):
-                found, total = search_crossref(keyword, category, int(year_start), int(year_end), int(limit))
-            if affiliation_filter == "Afiliasi menyebut Indonesia":
-                found = [r for r in found if is_indonesia_affiliation(r)]
-            elif affiliation_filter == "Afiliasi tercantum":
-                found = [r for r in found if r["Afiliasi"].strip()]
-            st.session_state.records = found
-            st.session_state.total_results = total
-            st.session_state.last_search = {
-                "keyword": keyword or category,
-                "category": category,
-                "year_start": int(year_start),
-                "year_end": int(year_end),
-                "filter": affiliation_filter,
-                "limit": int(limit),
-            }
-            st.session_state.search_history.insert(0, {
-                "Kata kunci": keyword or category,
-                "Bidang": category,
-                "Tahun": f"{year_start}–{year_end}",
-                "Filter afiliasi": affiliation_filter,
-                "Hasil tampil": len(found),
-            })
-            st.session_state.search_history = st.session_state.search_history[:10]
-        except requests.Timeout:
-            st.error("Permintaan ke Crossref terlalu lama. Periksa koneksi lalu coba lagi.")
-        except requests.RequestException as exc:
-            st.error(f"Tidak dapat mengambil data dari Crossref: {exc}")
-        except RuntimeError as exc:
-            st.error(f"Crossref menolak permintaan: {exc}")
-        except (ValueError, KeyError) as exc:
-            st.error(f"Format data dari sumber tidak dapat dibaca: {exc}")
-
-records = st.session_state.records
-last = st.session_state.last_search
-
-if records:
-    df = pd.DataFrame(records)
-    st.markdown("### Ringkasan hasil")
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Metadata tampil", len(df))
-    m2.metric("Total menurut Crossref", f"{st.session_state.total_results:,}")
-    m3.metric("Rentang tahun", f"{last.get('year_start','–')}–{last.get('year_end','–')}")
-    m4.metric("Memiliki DOI", int(df["DOI"].astype(bool).sum()))
-
-    st.caption(
-        f"Hasil untuk **{last.get('keyword','')}** · {last.get('category','')} · "
-        f"Filter: {last.get('filter','')}"
-    )
-
-    tab_results, tab_detail, tab_history, tab_info = st.tabs(
-        ["📋 Hasil", "🔍 Detail artikel", "🕘 Riwayat", "ℹ️ Tentang data"]
-    )
-    with tab_results:
-        st.markdown("#### Daftar metadata")
-        st.caption("Tabel dapat digeser ke samping untuk melihat kolom lainnya.")
-        display_cols = ["Judul", "Penulis", "Tahun", "Nama Jurnal", "Afiliasi", "DOI"]
-        st.dataframe(
-            df[display_cols], use_container_width=True, hide_index=True, height=460,
-            column_config={
-                "Judul": st.column_config.TextColumn(width="large"),
-                "Penulis": st.column_config.TextColumn(width="medium"),
-                "Nama Jurnal": st.column_config.TextColumn(width="medium"),
-                "Afiliasi": st.column_config.TextColumn(width="medium"),
-                "DOI": st.column_config.TextColumn(width="medium"),
-            }
+        """) if engine.dialect.name == "postgresql" else text("""
+        CREATE TABLE IF NOT EXISTS journal_sources (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            journal_title TEXT NOT NULL,
+            issn TEXT,
+            oai_endpoint TEXT,
+            country_note TEXT DEFAULT 'Indonesia',
+            created_at TEXT
         )
-        c1, c2 = st.columns(2)
-        csv_bytes = df.to_csv(index=False).encode("utf-8-sig")
-        excel_io = io.BytesIO()
-        with pd.ExcelWriter(excel_io, engine="openpyxl") as writer:
-            df.to_excel(writer, index=False, sheet_name="Metadata Jurnal")
-            ws = writer.sheets["Metadata Jurnal"]
-            ws.freeze_panes = "A2"
-            ws.auto_filter.ref = ws.dimensions
-            for cells in ws.columns:
-                max_len = max(len(str(cell.value or "")) for cell in cells[:100])
-                ws.column_dimensions[cells[0].column_letter].width = min(max(max_len + 2, 14), 45)
-        c1.download_button("⬇️ Unduh CSV", csv_bytes, "hasil_jurnal_indonesia.csv",
-                           "text/csv", use_container_width=True)
-        c2.download_button("⬇️ Unduh Excel", excel_io.getvalue(),
-                           "hasil_jurnal_indonesia.xlsx",
-                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                           use_container_width=True)
+        """))
+        conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS articles (
+            id INTEGER PRIMARY KEY,
+            doi TEXT UNIQUE,
+            title TEXT,
+            authors TEXT,
+            publication_year INTEGER,
+            journal TEXT,
+            issn TEXT,
+            publisher TEXT,
+            abstract TEXT,
+            article_url TEXT,
+            source TEXT,
+            indexed_at TEXT
+        )
+        """))
 
-    with tab_detail:
-        options = [f"{i+1}. {(r['Judul'] or 'Judul tidak tersedia')[:100]}" for i, r in enumerate(records)]
-        selected = st.selectbox("Pilih artikel untuk melihat detail", options)
-        record = records[options.index(selected)]
-        st.markdown(f"### {record['Judul'] or 'Judul tidak tersedia'}")
-        st.write("**Penulis:**", record["Penulis"] or "Tidak tersedia pada metadata")
-        st.write("**Nama jurnal:**", record["Nama Jurnal"] or "Tidak tersedia")
-        st.write("**Tahun:**", record["Tahun"] or "Tidak tersedia")
-        st.write("**Penerbit:**", record["Penerbit"] or "Tidak tersedia")
-        st.write("**Afiliasi:**", record["Afiliasi"] or "Tidak tersedia pada metadata")
-        st.write("**DOI:**", record["DOI"] or "Tidak tersedia")
-        if record["URL"]:
-            st.link_button("Buka laman artikel / DOI ↗", record["URL"])
-        st.markdown("**Abstrak**")
-        st.write(record["Abstrak"] or "Abstrak tidak disediakan dalam metadata Crossref.")
+init_db()
 
-    with tab_history:
-        if st.session_state.search_history:
-            st.dataframe(pd.DataFrame(st.session_state.search_history),
-                         use_container_width=True, hide_index=True)
+def normalize_issn(value):
+    return re.sub(r"[^0-9Xx]", "", value or "").upper()
+
+def save_article(record):
+    doi = (record.get("doi") or "").strip().lower()
+    if not doi:
+        # Use a stable fallback key for records without DOI.
+        import hashlib
+        key = "|".join([
+            (record.get("title") or "").strip().lower(),
+            str(record.get("publication_year") or ""),
+            (record.get("journal") or "").strip().lower()
+        ])
+        doi = "no-doi:" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+    values = {
+        "doi": doi,
+        "title": record.get("title") or "",
+        "authors": record.get("authors") or "",
+        "publication_year": record.get("publication_year"),
+        "journal": record.get("journal") or "",
+        "issn": normalize_issn(record.get("issn") or ""),
+        "publisher": record.get("publisher") or "",
+        "abstract": record.get("abstract") or "",
+        "article_url": record.get("article_url") or "",
+        "source": record.get("source") or "",
+        "indexed_at": datetime.now(timezone.utc).isoformat()
+    }
+    with engine.begin() as conn:
+        exists = conn.execute(text("SELECT id FROM articles WHERE doi=:doi"), {"doi": doi}).first()
+        if exists:
+            conn.execute(text("""UPDATE articles SET title=:title, authors=:authors,
+                publication_year=:publication_year, journal=:journal, issn=:issn,
+                publisher=:publisher, abstract=:abstract, article_url=:article_url,
+                source=:source, indexed_at=:indexed_at WHERE doi=:doi"""), values)
         else:
-            st.info("Riwayat pencarian akan tampil setelah pencarian dilakukan.")
+            conn.execute(text("""INSERT INTO articles
+                (doi,title,authors,publication_year,journal,issn,publisher,abstract,article_url,source,indexed_at)
+                VALUES (:doi,:title,:authors,:publication_year,:journal,:issn,:publisher,:abstract,:article_url,:source,:indexed_at)"""), values)
 
-    with tab_info:
-        st.markdown("""
-        **Sumber metadata**
+def crossref_records(issn, max_records, mailto):
+    headers = {"User-Agent": f"JurnalScope/4.0 (mailto:{mailto})"} if mailto else {"User-Agent": "JurnalScope/4.0"}
+    cursor = "*"
+    processed = 0
+    url = "https://api.crossref.org/works"
+    while processed < max_records:
+        batch = min(1000, max_records - processed)
+        params = {"filter": f"issn:{issn},type:journal-article", "rows": batch,
+                  "cursor": cursor, "select": "DOI,title,author,published,container-title,ISSN,publisher,abstract,URL"}
+        response = requests.get(url, params=params, headers=headers, timeout=40)
+        response.raise_for_status()
+        payload = response.json().get("message", {})
+        items = payload.get("items", [])
+        if not items:
+            break
+        for item in items:
+            title = (item.get("title") or [""])[0]
+            journal = (item.get("container-title") or [""])[0]
+            authors = "; ".join(" ".join(x for x in [a.get("given"), a.get("family")] if x)
+                                for a in item.get("author", []))
+            date_parts = (item.get("published") or item.get("published-print") or item.get("published-online") or {}).get("date-parts", [[]])[0]
+            year = date_parts[0] if date_parts else None
+            abstract = re.sub("<[^>]+>", " ", item.get("abstract") or "")
+            save_article({"doi": item.get("DOI"), "title": title, "authors": authors,
+                          "publication_year": year, "journal": journal,
+                          "issn": (item.get("ISSN") or [issn])[0], "publisher": item.get("publisher"),
+                          "abstract": abstract, "article_url": item.get("URL"), "source": "Crossref"})
+            processed += 1
+            if processed >= max_records:
+                break
+        cursor = payload.get("next-cursor")
+        if not cursor or len(items) < batch:
+            break
+        time.sleep(0.15)
+    return processed
 
-        Aplikasi mengirim permintaan ke Crossref REST API, menerima metadata dalam format
-        JSON, lalu menyajikannya sebagai tabel. Ketersediaan judul, penulis, afiliasi,
-        abstrak, dan DOI bergantung pada data yang disetorkan penerbit.
+def oai_records(endpoint, max_records):
+    endpoint = endpoint.strip()
+    if not endpoint.startswith("https://"):
+        raise ValueError("Endpoint OAI harus menggunakan HTTPS.")
+    token = None
+    processed = 0
+    while processed < max_records:
+        params = {"verb": "ListRecords", "metadataPrefix": "oai_dc"} if not token else {"verb": "ListRecords", "resumptionToken": token}
+        response = requests.get(endpoint, params=params, timeout=40,
+                                headers={"User-Agent": "JurnalScope/4.0"})
+        response.raise_for_status()
+        root = ET.fromstring(response.content)
+        ns = {"oai": "http://www.openarchives.org/OAI/2.0/", "dc": "http://purl.org/dc/elements/1.1/"}
+        error = root.find("oai:error", ns)
+        if error is not None:
+            raise ValueError(f"OAI-PMH: {error.attrib.get('code')}: {error.text}")
+        for rec in root.findall(".//oai:record", ns):
+            dc = rec.find("oai:metadata/dc:dc", ns)
+            if dc is None:
+                continue
+            def vals(tag):
+                return [x.text.strip() for x in dc.findall(f"dc:{tag}", ns) if x.text]
+            titles, creators, dates, ids, sources, desc, types = (vals(x) for x in ["title","creator","date","identifier","source","description","type"])
+            year_match = re.search(r"(19|20)\d{2}", " ".join(dates))
+            doi_match = next((x for x in ids if "doi.org/" in x.lower() or x.lower().startswith("10.")), "")
+            url_match = next((x for x in ids if x.startswith("http")), "")
+            save_article({"doi": doi_match.replace("https://doi.org/","").replace("http://doi.org/",""),
+                          "title": titles[0] if titles else "", "authors": "; ".join(creators),
+                          "publication_year": int(year_match.group(0)) if year_match else None,
+                          "journal": sources[0] if sources else "", "issn": "",
+                          "publisher": "", "abstract": " ".join(desc), "article_url": url_match,
+                          "source": "OAI-PMH"})
+            processed += 1
+            if processed >= max_records:
+                break
+        token_el = root.find(".//oai:resumptionToken", ns)
+        token = token_el.text.strip() if token_el is not None and token_el.text else None
+        if not token or processed >= max_records:
+            break
+        time.sleep(0.2)
+    return processed
 
-        **Catatan verifikasi**
+def query_df(sql, params=None):
+    with engine.connect() as conn:
+        return pd.read_sql(text(sql), conn, params=params or {})
 
-        Crossref bukan katalog khusus jurnal Indonesia. Filter afiliasi Indonesia hanya
-        menyaring metadata yang mencantumkan kata “Indonesia”; hasilnya bukan jaminan
-        bahwa seluruh artikel berasal dari jurnal Indonesia. Selalu periksa laman penerbit
-        dan DOI sebelum menggunakan artikel sebagai referensi. Aplikasi ini tidak
-        mengunduh PDF atau teks penuh artikel.
-        """)
-else:
-    st.markdown("### Mulai dengan salah satu topik ini")
-    examples = st.columns(3)
-    examples[0].markdown('<div class="panel"><div class="panel-title">💻 TKJ & jaringan</div><div class="note">Jaringan komputer, routing, network security.</div></div>', unsafe_allow_html=True)
-    examples[1].markdown('<div class="panel"><div class="panel-title">🔐 Keamanan siber</div><div class="note">Cybersecurity, keamanan informasi, privasi.</div></div>', unsafe_allow_html=True)
-    examples[2].markdown('<div class="panel"><div class="panel-title">🤖 Teknologi baru</div><div class="note">Artificial intelligence, machine learning, IoT.</div></div>', unsafe_allow_html=True)
-    st.info("Belum ada hasil pencarian. Isi kata kunci di atas, atur filter, lalu tekan **Cari artikel jurnal**.")
+with engine.connect() as conn:
+    total = conn.execute(text("SELECT COUNT(*) FROM articles")).scalar() or 0
+    sources_total = conn.execute(text("SELECT COUNT(*) FROM journal_sources")).scalar() or 0
 
-st.markdown("---")
-st.markdown(
-    '<div class="note">📚 <b>JurnalScope V3 Professional</b> · Proyek pembelajaran X TKJ · '
-    'Sumber metadata: Crossref REST API · Verifikasi akhir dilakukan pada laman penerbit.</div>',
-    unsafe_allow_html=True
-)
+m1, m2, m3 = st.columns(3)
+m1.metric("Artikel tersimpan", f"{total:,}")
+m2.metric("Sumber jurnal", f"{sources_total:,}")
+m3.metric("Database", "PostgreSQL" if engine.dialect.name == "postgresql" else "SQLite lokal")
+
+tab_search, tab_sources, tab_ingest, tab_about = st.tabs(["🔎 Cari artikel", "📖 Daftar jurnal", "⬇️ Ambil metadata", "ℹ️ Tentang"])
+
+with tab_search:
+    st.subheader("Pencarian database")
+    c1,c2,c3 = st.columns([2,1,1])
+    keyword = c1.text_input("Kata kunci judul / abstrak / penulis")
+    year_min = c2.number_input("Tahun mulai", min_value=1900, max_value=2100, value=2015)
+    year_max = c3.number_input("Tahun akhir", min_value=1900, max_value=2100, value=2026)
+    journal_filter = st.text_input("Filter nama jurnal (opsional)")
+    limit = st.selectbox("Jumlah hasil", [50,100,250,500,1000], index=1)
+    if st.button("Cari artikel", type="primary"):
+        clauses, params = [], {"lim": int(limit), "y1": int(year_min), "y2": int(year_max)}
+        clauses.append("(publication_year IS NULL OR publication_year BETWEEN :y1 AND :y2)")
+        if keyword.strip():
+            clauses.append("(LOWER(title) LIKE :kw OR LOWER(authors) LIKE :kw OR LOWER(abstract) LIKE :kw)")
+            params["kw"] = f"%{keyword.strip().lower()}%"
+        if journal_filter.strip():
+            clauses.append("LOWER(journal) LIKE :journal")
+            params["journal"] = f"%{journal_filter.strip().lower()}%"
+        sql = "SELECT title, authors, publication_year AS year, journal, issn, publisher, doi, article_url, source, abstract FROM articles WHERE " + " AND ".join(clauses) + " ORDER BY publication_year DESC LIMIT :lim"
+        df = query_df(sql, params)
+        st.session_state["results"] = df
+    if "results" in st.session_state:
+        df = st.session_state["results"]
+        st.caption(f"{len(df):,} hasil ditampilkan")
+        st.dataframe(df.drop(columns=["abstract"], errors="ignore"), use_container_width=True, hide_index=True)
+        if not df.empty:
+            st.download_button("⬇️ Unduh CSV", df.to_csv(index=False).encode("utf-8-sig"),
+                               "jurnalscope_hasil.csv", "text/csv")
+            xbuf = io.BytesIO()
+            with pd.ExcelWriter(xbuf, engine="openpyxl") as writer:
+                df.to_excel(writer, index=False, sheet_name="Artikel")
+            st.download_button("⬇️ Unduh Excel", xbuf.getvalue(),
+                               "jurnalscope_hasil.xlsx",
+                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+with tab_sources:
+    st.subheader("Katalog jurnal Indonesia")
+    st.info("Tambahkan jurnal yang sudah dipastikan berasal dari Indonesia. Gunakan ISSN untuk Crossref dan/atau endpoint OAI-PMH resmi milik jurnal.")
+    with st.form("add_source"):
+        title = st.text_input("Nama jurnal")
+        issn = st.text_input("ISSN (opsional)", placeholder="Contoh: 1234-5678")
+        oai = st.text_input("Endpoint OAI-PMH (opsional)", placeholder="https://domain-jurnal.ac.id/index.php/jurnal/oai")
+        submitted = st.form_submit_button("Simpan jurnal")
+        if submitted:
+            if not title.strip() or (not normalize_issn(issn) and not oai.strip()):
+                st.error("Isi nama jurnal dan minimal ISSN atau endpoint OAI-PMH.")
+            else:
+                with engine.begin() as conn:
+                    conn.execute(text("""INSERT INTO journal_sources
+                    (journal_title,issn,oai_endpoint,country_note,created_at)
+                    VALUES (:title,:issn,:oai,'Indonesia',:created)"""),
+                    {"title":title.strip(),"issn":normalize_issn(issn) or None,
+                     "oai":oai.strip() or None,"created":datetime.now(timezone.utc).isoformat()})
+                st.success("Jurnal disimpan.")
+                st.rerun()
+    src = query_df("SELECT id,journal_title,issn,oai_endpoint,country_note FROM journal_sources ORDER BY journal_title")
+    st.dataframe(src, use_container_width=True, hide_index=True)
+    if not src.empty:
+        st.download_button("Unduh template/katalog jurnal CSV", src.to_csv(index=False).encode("utf-8-sig"),
+                           "katalog_jurnal_indonesia.csv", "text/csv")
+
+with tab_ingest:
+    st.subheader("Pengambilan metadata bertahap")
+    st.warning("Pengambilan dilakukan saat tombol ditekan. Jalankan per jurnal dan bertahap; jangan menjalankan banyak permintaan sekaligus.")
+    sources = query_df("SELECT id,journal_title,issn,oai_endpoint FROM journal_sources ORDER BY journal_title")
+    if sources.empty:
+        st.info("Tambahkan jurnal terlebih dahulu pada tab Daftar jurnal.")
+    else:
+        labels = {f"{r.journal_title} (ID {r.id})": int(r.id) for r in sources.itertuples()}
+        selected = st.selectbox("Pilih jurnal", list(labels.keys()))
+        chosen = sources[sources["id"] == labels[selected]].iloc[0]
+        max_records = st.select_slider("Batas artikel per proses", options=[100,250,500,1000,2000], value=500)
+        mailto = st.text_input("Email untuk identifikasi Crossref (opsional)", placeholder="email-kontak@example.com")
+        run_crossref = st.button("Ambil dari Crossref", disabled=not bool(chosen["issn"]))
+        run_oai = st.button("Ambil dari OAI-PMH", disabled=not bool(chosen["oai_endpoint"]))
+        if run_crossref:
+            try:
+                with st.spinner("Mengambil metadata Crossref..."):
+                    n = crossref_records(chosen["issn"], int(max_records), mailto.strip())
+                st.success(f"Selesai. {n:,} rekaman diproses (rekaman tanpa DOI memakai kunci deduplikasi lokal).")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Gagal mengambil Crossref: {e}")
+        if run_oai:
+            try:
+                with st.spinner("Mengambil metadata OAI-PMH..."):
+                    n = oai_records(chosen["oai_endpoint"], int(max_records))
+                st.success(f"Selesai. {n:,} rekaman diproses.")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Gagal mengambil OAI-PMH: {e}")
+
+with tab_about:
+    st.subheader("Cakupan dan batasan")
+    st.markdown("""
+- **Fokus:** jurnal Indonesia yang dimasukkan dan diverifikasi ke katalog sumber.
+- **Crossref:** mengambil metadata artikel berdasarkan ISSN jurnal.
+- **OAI-PMH:** mengambil metadata `oai_dc` dari endpoint resmi jurnal yang menyediakannya.
+- **Dedupikasi:** DOI digunakan sebagai kunci utama; rekaman tanpa DOI memakai sidik metadata sederhana.
+- **Penyimpanan:** PostgreSQL direkomendasikan untuk deployment. SQLite hanya untuk uji lokal.
+- **Penting:** aplikasi ini tidak menganggap semua artikel berafiliasi Indonesia sebagai artikel dari jurnal Indonesia. Status Indonesia ditentukan melalui katalog jurnal yang dikurasi.
+- **Target 100 ribu+** adalah target bertahap, bukan jumlah yang otomatis tersedia setelah deploy. Jumlah aktual tergantung katalog ISSN/OAI-PMH, metadata yang tersedia, kuota penyimpanan, dan batas sumber.
+    """)
+    st.code("DATABASE_URL = postgresql://USER:PASSWORD@HOST:5432/DATABASE", language="text")
+    st.caption("Gunakan hanya endpoint publik resmi dan patuhi ketentuan penggunaan serta batas permintaan masing-masing penyedia.")
