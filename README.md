@@ -1,37 +1,19 @@
-# JurnalScope V4 — Multi-Sumber Otomatis (Reliability Fix)
+# JurnalScope V4 — Smart Search Features
 
-## Perbaikan pengambilan data
-- Semua permintaan jaringan katalog/metadata memakai timeout dan retry untuk gangguan sementara (429, 5xx, dan masalah koneksi).
-- Sinkronisasi GARUDA tidak memajukan nomor halaman jika halaman gagal, diblokir, atau tidak dapat diparse menjadi data jurnal.
-- OpenAlex menggunakan paginasi 100 hasil per halaman; ini menghindari kegagalan cursor tanpa API key. Paginasi dasar dibatasi 10.000 hasil oleh OpenAlex.
-- ISSN disimpan ternormalisasi di database, tetapi diformat kembali menjadi `NNNN-NNNN` saat dikirim ke Crossref. Ini penting karena filter ISSN Crossref mensyaratkan format bertanda hubung.
-- Cursor Crossref disimpan per ISSN/E-ISSN, sehingga batch berikutnya melanjutkan hasil sebelumnya, bukan mengulang halaman pertama terus-menerus.
-- Ada tombol pengambilan metadata otomatis dari semua jurnal katalog yang memiliki ISSN/E-ISSN, dalam batch kecil yang dapat dilanjutkan.
-- Pengambilan OAI-PMH memvalidasi XML dan menggunakan retry.
+Pembaruan ini menambahkan empat fitur tanpa menghapus katalog maupun metadata yang sudah ada:
 
-## Katalog otomatis
-- GARUDA: direktori jurnal publik, sekitar 30 ribu entri jurnal/konferensi saat diperiksa; proses impor bertahap.
-- OpenAlex: sumber bertipe `journal` dengan `country_code:ID`, impor bertahap.
-- Data dicocokkan berdasarkan ISSN/E-ISSN untuk mengurangi duplikasi.
-
-## Batasan dan transparansi
-Tidak ada satu direktori publik yang menjamin daftar lengkap seluruh jurnal Indonesia. GARUDA dan OpenAlex saling melengkapi, tetapi cakupannya tidak identik. SINTA, Indonesia OneSearch, DOAJ, ISSN Portal, dan Google Scholar tidak diklaim sudah terhubung otomatis pada build ini. Konektor hanya boleh ditambahkan jika tersedia API/akses publik yang sesuai.
-
-Metadata artikel Crossref hanya tersedia jika jurnal memiliki ISSN/E-ISSN yang terdaftar di Crossref. Jurnal tanpa ISSN, tanpa metadata Crossref, atau hanya menyediakan OAI-PMH memerlukan jalur pengambilan yang sesuai; tidak ada jaminan semua jurnal memiliki artikel Crossref.
+1. **Anti-duplikat pintar** — deduplikasi DOI; jika DOI tidak tersedia, gunakan sidik judul + tahun + jurnal. Pencarian juga memeriksa database agar artikel yang sudah tersimpan tidak ditampilkan sebagai hasil baru.
+2. **Statistik database** — jumlah artikel, jurnal terdaftar, artikel dengan DOI/abstrak, distribusi tahun publikasi, distribusi sumber, dan jurnal dengan artikel terbanyak.
+3. **Next & Previous** — navigasi halaman hasil. Previous membuka hasil yang sudah tersimpan di sesi; Next melanjutkan halaman OpenAlex berikutnya dan menyaring duplikat.
+4. **Riwayat pencarian** — kata kunci, rentang tahun, batas hasil, jumlah hasil, dan waktu pencarian tersimpan dalam tabel `search_history`. Riwayat dapat dijalankan ulang atau dihapus tanpa menghapus artikel/jurnal.
 
 ## Deploy
-1. Ekstrak ZIP.
-2. Upload seluruh isi ZIP ke root repository GitHub yang digunakan Streamlit.
-3. Tunggu aplikasi restart.
-4. Tab **Daftar jurnal** → **Sinkronkan / lanjutkan semua katalog** untuk mengimpor katalog.
-5. Tab **Ambil metadata** → **Ambil metadata otomatis dari katalog** untuk memproses artikel Crossref bertahap.
-6. Untuk OAI-PMH, gunakan endpoint OAI resmi jurnal bila tersedia.
 
-## Penyimpanan
-Untuk data permanen di Streamlit Cloud gunakan PostgreSQL melalui secret `DATABASE_URL`. SQLite lokal dapat hilang ketika instance hosting dibuat ulang.
+Upload seluruh isi ZIP ke root repository Streamlit/GitHub yang sama, lalu tunggu aplikasi restart. Gunakan `DATABASE_URL` PostgreSQL untuk penyimpanan persisten pada hosting. SQLite lokal dapat hilang atau ter-reset pada lingkungan hosting yang ephemeral.
 
-## Pemeriksaan yang dilakukan pada paket ini
-- Sintaks seluruh `app.py` berhasil dikompilasi.
-- Uji helper normalisasi dan format ISSN Crossref berhasil.
-- Uji parser GARUDA dengan fixture HTML yang meniru struktur kartu jurnal berhasil.
-- Belum dilakukan uji end-to-end dari dalam akun Streamlit/GitHub pengguna; karena itu konektivitas, pembatasan provider, dan konfigurasi database hosting tetap perlu diverifikasi saat deploy.
+## Catatan perilaku
+
+- Anti-duplikat lintas sumber paling akurat jika DOI tersedia. Untuk artikel tanpa DOI, pencocokan memakai judul, tahun, dan nama jurnal; variasi ejaan masih mungkin lolos.
+- Pencarian menampilkan artikel baru yang belum ada di database. Jika semua hasil yang cocok sudah tersimpan, jumlah hasil baru bisa lebih sedikit dari batas pilihan.
+- Next hanya aktif jika OpenAlex menyediakan halaman berikutnya. Previous hanya tersedia untuk halaman yang sudah dibuka pada sesi browser yang sama.
+- Pengambilan PDF tidak ditambahkan; fitur ini tetap hanya menampilkan tautan PDF akses terbuka jika disediakan oleh sumber.
