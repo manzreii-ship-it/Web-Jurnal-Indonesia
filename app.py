@@ -12,7 +12,7 @@ import streamlit as st
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
-st.set_page_config(page_title="JurnalScope V9 Continuous", page_icon="📚", layout="wide")
+st.set_page_config(page_title="JurnalScope V12 Live Database", page_icon="📚", layout="wide")
 
 st.markdown("""
 <style>
@@ -70,7 +70,7 @@ input, textarea, select,
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="hero"><h1>📚 JurnalScope V9 Continuous Dashboard</h1><p>Database metadata jurnal Indonesia · pencarian, kurasi sumber, dan ekspor</p></div>', unsafe_allow_html=True)
+st.markdown('<div class="hero"><h1>📚 JurnalScope V12 Live Database Dashboard</h1><p>Database metadata jurnal Indonesia · pencarian, kurasi sumber, dan ekspor</p></div>', unsafe_allow_html=True)
 
 from config import engine, get_with_retry, init_db, migrate_journal_sources, SESSION
 # Explicit imports: each UI feature is bound to its owning module.
@@ -92,12 +92,44 @@ def render_live_metrics():
     """Refresh only the database counters; do not rerun the whole Streamlit page."""
     try:
         with engine.connect() as conn:
+            # Read the live database on every fragment tick. These counters are
+            # independent of the search form/session state.
             total = conn.execute(text("SELECT COUNT(*) FROM articles")).scalar() or 0
             sources_total = conn.execute(text("SELECT COUNT(*) FROM journal_sources")).scalar() or 0
+            article_updated = conn.execute(text(
+                "SELECT MAX(indexed_at) FROM articles"
+            )).scalar()
+            journal_updated = conn.execute(text(
+                "SELECT MAX(updated_at) FROM journal_sources"
+            )).scalar()
+            state_rows = conn.execute(text("""
+                SELECT state_key, state_value FROM sync_state
+                WHERE state_key IN (
+                    'continuous_worker_status','continuous_worker_heartbeat',
+                    'auto_sync_last_status','auto_sync_last_started',
+                    'auto_sync_last_run'
+                )
+            """)).fetchall()
+        live_state = {row[0]: row[1] for row in state_rows}
         m1, m2, m3 = st.columns(3)
         m1.metric("Artikel tersimpan", f"{total:,}")
         m2.metric("Jurnal terindeks lokal", f"{sources_total:,}")
         m3.metric("Database", "PostgreSQL" if engine.dialect.name == "postgresql" else "SQLite lokal")
+        worker = live_state.get("continuous_worker_status", "Worker eksternal / GitHub Actions")
+        heartbeat = live_state.get("continuous_worker_heartbeat")
+        sync_status = live_state.get("auto_sync_last_status", "BELUM PERNAH DIJALANKAN")
+        sync_started = live_state.get("auto_sync_last_started")
+        st.caption(
+            f"📡 Statistik dibaca langsung dari database setiap 5 detik · "
+            f"Worker: **{worker}**"
+            + (f" · heartbeat: {heartbeat}" if heartbeat else "")
+            + f" · Auto-sync: **{sync_status}**"
+            + (f" · mulai: {sync_started}" if sync_started else "")
+        )
+        st.caption(
+            f"Perubahan data terakhir — artikel: {article_updated or 'belum ada'} · "
+            f"katalog jurnal: {journal_updated or 'belum ada'}"
+        )
     except Exception as exc:
         st.warning(f"Statistik belum dapat diperbarui: {exc}")
 
@@ -108,6 +140,7 @@ def render_live_sync_status():
     try:
         keys = (
             "auto_sync_last_status", "auto_sync_last_run", "auto_sync_last_started",
+            "catalog_auto_status", "catalog_auto_last_finished",
             "crossref_auto_status", "crossref_auto_last_run", "crossref_auto_last_finished",
             "openalex_auto_status", "openalex_auto_last_run", "openalex_auto_last_finished",
         )
@@ -146,9 +179,10 @@ def render_live_sync_status():
         auto_run = state.get("auto_sync_last_started", (None, None))[0]
         icon = "🟢" if auto_status == "OK" else ("🟡" if auto_status == "PARTIAL" else ("🔴" if auto_status == "ERROR" else "⚪"))
         st.caption(f"{icon} Live · Auto Sync: **{auto_status}**" + (f" · terakhir mulai: {auto_run}" if auto_run else ""))
-        c1, c2 = st.columns(2)
-        c1.caption("Crossref: " + provider_label("crossref", counts.get("crossref", 0)))
-        c2.caption("OpenAlex: " + provider_label("openalex", counts.get("openalex", 0)))
+        c1, c2, c3 = st.columns(3)
+        c1.caption("Katalog jurnal: " + str(state.get("catalog_auto_status", ("BELUM PERNAH DIJALANKAN", None))[0] or "BELUM PERNAH DIJALANKAN"))
+        c2.caption("Crossref: " + provider_label("crossref", counts.get("crossref", 0)))
+        c3.caption("OpenAlex: " + provider_label("openalex", counts.get("openalex", 0)))
         st.caption("Status diperiksa otomatis setiap 2 detik. Jumlah dihitung dari kolom source PostgreSQL; satu artikel dapat mencantumkan lebih dari satu sumber sehingga hitungan sumber tidak selalu dapat dijumlahkan menjadi total artikel unik.")
     except Exception as exc:
         st.caption(f"Status sinkronisasi sementara tidak tersedia: {exc}")

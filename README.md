@@ -43,3 +43,15 @@ Article rows are upserted by normalized DOI. Repeated records may update metadat
 ## V11 — harvesting berkala tanpa Render Worker
 
 Workflow `.github/workflows/journalscope-auto-sync.yml` dijadwalkan setiap 15 menit. Lihat `GITHUB_ACTIONS_24_7_ALTERNATIVE.md` untuk setup secret DATABASE_URL, batas kuota, dan cara verifikasi. Ini bukan worker nonstop; jadwal dan durasi tetap tunduk pada batas GitHub Actions.
+
+
+## V12 — Live Database Statistics
+
+- Dashboard counters query PostgreSQL directly every 5 seconds in a Streamlit fragment.
+- Article and journal totals are independent of manual search actions.
+- The dashboard shows the latest stored article/catalog timestamps and sync/worker state.
+- GitHub Actions scheduled harvesting is configured every 5 minutes, with manual dispatch retained.
+- A dashboard refresh updates displayed counts; it does not itself trigger harvesting.
+- Collection has no application-defined total target/cap, but availability, pagination, rate limits,
+  API policies, and GitHub Actions scheduling/usage limits still apply. Scheduled jobs are not a
+  guaranteed 24/7 process; inspect Actions logs and the dashboard status when counts stop changing.
