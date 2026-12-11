@@ -73,6 +73,8 @@ def search_indonesian_articles(keyword, year_min, year_max, limit, api_page_star
             if len(new_records) + len(collected) >= limit:
                 break
         if new_records:
+            # Persist a full page in one transaction; the bulk upsert also
+            # protects against the same DOI arriving from Crossref/OAI-PMH.
             save_articles_batch([{**r, "publication_year": r.get("year")} for r in new_records])
             collected.extend(new_records)
         api_page += 1

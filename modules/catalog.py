@@ -20,8 +20,8 @@ def sync_catalog_batch(garuda_start=1, garuda_pages=25, openalex_pages=20, mailt
 def harvest_catalog_crossref_batch(journal_limit=3, records_per_journal=100, mailto=""):
     """Run a strictly bounded, resumable Crossref batch.
 
-    Each Streamlit click processes at most three journals and 100 records per
-    journal. The per-ISSN cursor and journal checkpoint are persisted only
+    Each Streamlit click processes a bounded number of journals and up to 1,000
+    records per journal. The per-ISSN cursor and journal checkpoint are persisted only
     after a successful fetch, so refresh/retry never silently skips a journal.
     """
     import time
@@ -29,10 +29,10 @@ def harvest_catalog_crossref_batch(journal_limit=3, records_per_journal=100, mai
         return {"journals": 0, "records": 0, "done": True, "errors": []}
 
     last_id = int(get_sync_state("crossref_auto_last_journal_id", "0") or "0")
-    safe_limit = max(1, min(int(journal_limit), 3))
-    safe_records = max(1, min(int(records_per_journal), 100))
+    safe_limit = max(1, min(int(journal_limit), 10))
+    safe_records = max(1, min(int(records_per_journal), 1000))
     started = time.monotonic()
-    max_seconds = 35
+    max_seconds = 50
     with engine.connect() as conn:
         rows = conn.execute(text("""SELECT id,journal_title,issn,eissn FROM journal_sources
             WHERE id>:last_id AND (COALESCE(issn,'')<>'' OR COALESCE(eissn,'')<>'')

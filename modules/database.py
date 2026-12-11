@@ -111,7 +111,7 @@ def save_articles_batch(records):
                             str(record.get("publication_year") or record.get("year") or ""),
                             (record.get("journal") or "").strip().lower()])
             doi = "no-doi:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
-        by_doi[doi] = {
+        incoming = {
             "doi": doi, "title": record.get("title") or "",
             "authors": record.get("authors") or "",
             "publication_year": record.get("publication_year") or record.get("year"),
@@ -122,6 +122,21 @@ def save_articles_batch(records):
             "article_url": record.get("article_url") or "",
             "source": record.get("source") or "", "indexed_at": now,
         }
+        existing = by_doi.get(doi)
+        if existing is None:
+            by_doi[doi] = incoming
+        else:
+            # Keep the most complete value when a DOI appears more than once
+            # in the same upstream page/batch.
+            for field, value in incoming.items():
+                if field == "doi" or field == "indexed_at":
+                    continue
+                if field == "source" and value and existing.get(field) and value not in existing[field]:
+                    existing[field] = existing[field] + "; " + value
+                elif value not in (None, ""):
+                    current = existing.get(field)
+                    if current in (None, "") or (isinstance(value, str) and isinstance(current, str) and len(value) > len(current)):
+                        existing[field] = value
     sql = text("""
         INSERT INTO articles
             (doi,title,authors,publication_year,journal,issn,publisher,abstract,article_url,source,indexed_at)
@@ -160,13 +175,16 @@ def get_sync_state(key, default=""):
     return row[0] if row and row[0] is not None else default
 
 def set_sync_state(key, value):
+    """Persist a checkpoint with one atomic statement (no SELECT-then-write race)."""
     now = datetime.now(timezone.utc).isoformat()
     with engine.begin() as conn:
-        old = conn.execute(text("SELECT state_key FROM sync_state WHERE state_key=:k"), {"k": key}).first()
-        if old:
-            conn.execute(text("UPDATE sync_state SET state_value=:v, updated_at=:t WHERE state_key=:k"), {"k": key, "v": str(value), "t": now})
-        else:
-            conn.execute(text("INSERT INTO sync_state(state_key,state_value,updated_at) VALUES (:k,:v,:t)"), {"k": key, "v": str(value), "t": now})
+        conn.execute(text("""
+            INSERT INTO sync_state(state_key,state_value,updated_at)
+            VALUES (:k,:v,:t)
+            ON CONFLICT (state_key) DO UPDATE SET
+                state_value=EXCLUDED.state_value,
+                updated_at=EXCLUDED.updated_at
+        """), {"k": key, "v": str(value), "t": now})
 
 def save_search_history(keyword, year_min, year_max, limit, result_count):
     with engine.begin() as conn:
