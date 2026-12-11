@@ -1,8 +1,6 @@
-name: JurnalScope Auto Sync
+name: JurnalScope Manual Auto Sync
 
 on:
-  schedule:
-    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -36,5 +34,5 @@ jobs:
             echo "GitHub repository secret DATABASE_URL is missing."
             exit 1
           fi
-      - name: Run high-volume, checkpointed metadata synchronization
+      - name: Run one checkpointed harvesting cycle
         run: python scripts/auto_sync.py
