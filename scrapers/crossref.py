@@ -28,8 +28,10 @@ def crossref_records(issn, max_records, mailto):
 
     # Keep each Streamlit action bounded. One call fetches at most one small page;
     # the cursor is persisted so the next click resumes without repeating data.
-    while processed < min(int(max_records), 100):
-        batch = min(100, int(max_records) - processed)
+    while processed < min(int(max_records), 1000):
+        # Crossref supports up to 1,000 rows per cursor request. Larger pages
+        # reduce round trips while keeping each database write bounded.
+        batch = min(1000, int(max_records) - processed)
         params = {
             "rows": batch,
             "cursor": cursor,
@@ -43,7 +45,7 @@ def crossref_records(issn, max_records, mailto):
         if use_fallback:
             request_params["filter"] = f"issn:{crossref_issn},type:journal-article"
         try:
-            response = get_with_retry(url, params=request_params, headers=headers, timeout=12, attempts=1)
+            response = get_with_retry(url, params=request_params, headers=headers, timeout=20, attempts=2)
         except RuntimeError as exc:
             # Switch only once to the documented works filter. If that also
             # fails, preserve cursor and report the real upstream error.
@@ -102,5 +104,5 @@ def crossref_records(issn, max_records, mailto):
             break
         cursor = next_cursor
         set_sync_state(state_key, cursor)
-        time.sleep(1.0)  # be polite to the public Crossref API
+        time.sleep(0.2)  # bounded pause between cursor pages
     return processed
