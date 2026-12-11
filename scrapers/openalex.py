@@ -2,6 +2,11 @@ from modules.common import *
 from modules.database import normalize_issn, get_sync_state, set_sync_state
 
 
+def _clean_text(value):
+    """Normalize optional text fields returned by OpenAlex."""
+    return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
 def import_openalex_journal_sources(max_pages=20, mailto=""):
     """Import Indonesian journal sources using supported 100-row page pagination.
 
