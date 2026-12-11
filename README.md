@@ -26,6 +26,9 @@ Tambahkan `DATABASE_URL` di Streamlit App → Settings → Secrets. Jangan menar
 - Jangan menekan tombol reset antrean kecuali memang ingin mengulang proses panen; tombol tersebut tidak menghapus artikel.
 - Buat backup Neon sebelum deployment besar.
 
+## Sinkronisasi otomatis GitHub Actions
+Workflow menjalankan `python scripts/auto_sync.py`. Script menambahkan root repository ke `sys.path` sebelum mengimpor `config` dan `modules`, sehingga impor tetap berfungsi saat dijalankan dari folder `scripts/`.
+
 ## Pemeriksaan
 Semua file Python harus lolos `python -m compileall .`. Tes koneksi Neon dan tes HTTP ke penyedia metadata harus dilakukan di lingkungan deployment karena memerlukan kredensial/jaringan eksternal.
 
