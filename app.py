@@ -204,9 +204,9 @@ with tab_sources:
 
 with tab_ingest:
     st.subheader("Pengambilan metadata otomatis")
-    st.caption("Tidak perlu memilih jurnal satu per satu. Sistem mengambil metadata Crossref dari jurnal katalog yang memiliki ISSN/E-ISSN, dengan batch kecil dan posisi lanjut tersimpan.")
-    auto_limit = st.selectbox("Jumlah jurnal per batch", [1, 2, 3], index=2, key="auto_journal_limit")
-    auto_records = st.selectbox("Batas artikel per jurnal per batch", [25, 50, 100], index=2, key="auto_records_limit")
+    st.caption("Tidak perlu memilih jurnal satu per satu. Sistem mengambil metadata Crossref dari jurnal katalog yang memiliki ISSN/E-ISSN, memakai batch hingga 1.000 artikel dan posisi lanjut tersimpan.")
+    auto_limit = st.selectbox("Jumlah jurnal per batch", [1, 2, 3, 5, 10], index=3, key="auto_journal_limit")
+    auto_records = st.selectbox("Batas artikel per jurnal per batch", [100, 250, 500, 1000], index=2, key="auto_records_limit")
     auto_mailto = st.text_input("Email kontak Crossref (opsional)", key="auto_crossref_mailto", placeholder="email-kontak@example.com")
     if st.button("🚀 Ambil metadata otomatis dari katalog", type="primary"):
         try:

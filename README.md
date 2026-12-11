@@ -1,4 +1,4 @@
-# JurnalScope V5 Modular
+# JurnalScope V6 Modular (antarmuka masih berlabel V5)
 
 Aplikasi Streamlit untuk pencarian dan pengumpulan metadata artikel/jurnal Indonesia.
 
@@ -9,6 +9,7 @@ Aplikasi Streamlit untuk pencarian dan pengumpulan metadata artikel/jurnal Indon
 - `modules/search_articles.py`: pencarian OpenAlex dan penyaringan duplikasi.
 - `modules/deduplication.py`: kunci deduplikasi lintas sumber.
 - `modules/catalog.py`: sinkronisasi katalog dan batch Crossref.
+- `scripts/auto_sync.py`: sinkronisasi terjadwal Crossref dan OpenAlex untuk sumber jurnal Indonesia yang terdaftar.
 - `scrapers/`: konektor GARUDA, OpenAlex, Crossref, dan OAI-PMH.
 
 ## Jalankan lokal
@@ -19,6 +20,12 @@ Aplikasi Streamlit untuk pencarian dan pengumpulan metadata artikel/jurnal Indon
 ## Deploy GitHub/Streamlit Community Cloud
 **Penting:** upload isi folder ini ke root repository, sehingga `app.py`, `config.py`, `modules/`, `scrapers/`, dan `requirements.txt` berada sejajar di root. Jangan mengunggah folder induk sehingga aplikasi tertanam satu tingkat lebih dalam.
 Tambahkan `DATABASE_URL` di Streamlit App → Settings → Secrets. Jangan menaruh kredensial di GitHub.
+
+## Optimasi V6
+- Crossref mengambil hingga 1.000 record per halaman cursor (batch aktual dibatasi sesuai pengaturan proses).
+- OpenAlex mengambil metadata artikel per sumber jurnal Indonesia dengan checkpoint halaman tersendiri.
+- Artikel disimpan melalui bulk upsert PostgreSQL; DOI dinormalisasi dan duplikat dalam satu batch digabung.
+- Checkpoint ditulis secara atomik dan GitHub Actions mempertahankan koneksi yang memegang advisory lock sampai pekerjaan selesai.
 
 ## Keamanan data
 - Aplikasi tidak menjalankan `DROP TABLE`, `TRUNCATE`, atau reset database saat startup.
