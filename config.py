@@ -9,7 +9,16 @@ def _clean_text(value):
     return re.sub(r"\s+", " ", value or "").strip()
 
 # Database: PostgreSQL is recommended for deployment. SQLite is for local testing only.
-DB_URL = st.secrets.get("DATABASE_URL", os.getenv("DATABASE_URL", "sqlite:///jurnalscope_v4.db"))
+# Prefer environment variables for non-Streamlit workers (GitHub Actions).
+# Never silently fall back to a fresh SQLite database in production automation.
+DB_URL = os.getenv("DATABASE_URL", "").strip()
+if not DB_URL:
+    try:
+        DB_URL = str(st.secrets.get("DATABASE_URL", "")).strip()
+    except Exception:
+        DB_URL = ""
+if not DB_URL:
+    DB_URL = "sqlite:///jurnalscope_v4.db"
 if DB_URL.startswith("postgres://"):
     DB_URL = DB_URL.replace("postgres://", "postgresql://", 1)
 
