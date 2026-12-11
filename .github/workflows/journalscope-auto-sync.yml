@@ -15,10 +15,11 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       CROSSREF_MAILTO: ${{ secrets.CROSSREF_MAILTO }}
+      OPENALEX_MAILTO: ${{ secrets.OPENALEX_MAILTO }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
