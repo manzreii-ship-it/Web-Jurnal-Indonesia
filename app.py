@@ -12,7 +12,7 @@ import streamlit as st
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
-st.set_page_config(page_title="JurnalScope V7 Real-Time", page_icon="📚", layout="wide")
+st.set_page_config(page_title="JurnalScope V9 Continuous", page_icon="📚", layout="wide")
 
 st.markdown("""
 <style>
@@ -70,7 +70,7 @@ input, textarea, select,
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="hero"><h1>📚 JurnalScope V7 Real-Time Dashboard</h1><p>Database metadata jurnal Indonesia · pencarian, kurasi sumber, dan ekspor</p></div>', unsafe_allow_html=True)
+st.markdown('<div class="hero"><h1>📚 JurnalScope V9 Continuous Dashboard</h1><p>Database metadata jurnal Indonesia · pencarian, kurasi sumber, dan ekspor</p></div>', unsafe_allow_html=True)
 
 from config import engine, get_with_retry, init_db, migrate_journal_sources, SESSION
 # Explicit imports: each UI feature is bound to its owning module.

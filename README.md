@@ -1,75 +1,40 @@
-# JurnalScope V6 Modular (antarmuka masih berlabel V5)
+# JurnalScope V9 — Continuous Harvesting
 
-Aplikasi Streamlit untuk pencarian dan pengumpulan metadata artikel/jurnal Indonesia.
+V9 removes **project-imposed lifetime totals** for journals and articles. The system works in bounded, resumable batches and continues from stored checkpoints on later GitHub Actions runs.
 
-## Struktur
-- `app.py`: antarmuka Streamlit.
-- `config.py`: satu SQLAlchemy engine, HTTP session, retry, dan inisialisasi skema.
-- `modules/database.py`: normalisasi, penyimpanan, riwayat, dan query database.
-- `modules/search_articles.py`: pencarian OpenAlex dan penyaringan duplikasi.
-- `modules/deduplication.py`: kunci deduplikasi lintas sumber.
-- `modules/catalog.py`: sinkronisasi katalog dan batch Crossref.
-- `scripts/auto_sync.py`: sinkronisasi terjadwal Crossref dan OpenAlex untuk sumber jurnal Indonesia yang terdaftar.
-- `scrapers/`: konektor GARUDA, OpenAlex, Crossref, dan OAI-PMH.
+## What changed
 
-## Jalankan lokal
-1. `python -m pip install -r requirements.txt`
-2. Set environment `DATABASE_URL` ke PostgreSQL/Neon. Untuk uji lokal, SQLite dapat digunakan.
-3. `streamlit run app.py`
+- Crossref: ISSN-level cursor checkpoints; a completed catalog pass resets cursors for a later refresh sweep.
+- OpenAlex: per-source page checkpoints; the source catalog is re-scanned after a completed pass; completed source sweeps rotate back to the start.
+- OAI-PMH: per-endpoint resumption tokens are preserved when a run reaches its local batch budget, preventing a restart from page one.
+- OAI-PMH: endpoint processing rotates by local journal ID instead of always selecting the first repositories.
+- Catalog discovery: GARUDA page position and OpenAlex source page position are persisted.
+- PostgreSQL advisory lock prevents overlapping scheduled sync jobs.
+- Provider failures are recorded separately; successful providers can still complete.
+- No database tables or article records are deleted by this upgrade.
 
-## Deploy GitHub/Streamlit Community Cloud
-**Penting:** upload isi folder ini ke root repository, sehingga `app.py`, `config.py`, `modules/`, `scrapers/`, dan `requirements.txt` berada sejajar di root. Jangan mengunggah folder induk sehingga aplikasi tertanam satu tingkat lebih dalam.
-Tambahkan `DATABASE_URL` di Streamlit App → Settings → Secrets. Jangan menaruh kredensial di GitHub.
+## Important: “unlimited” means no fixed project collection ceiling
 
-## Optimasi V6
-- Crossref mengambil hingga 1.000 record per halaman cursor (batch aktual dibatasi sesuai pengaturan proses).
-- OpenAlex mengambil metadata artikel per sumber jurnal Indonesia dengan checkpoint halaman tersendiri.
-- Artikel disimpan melalui bulk upsert PostgreSQL; DOI dinormalisasi dan duplikat dalam satu batch digabung.
-- Checkpoint ditulis secara atomik dan GitHub Actions mempertahankan koneksi yang memegang advisory lock sampai pekerjaan selesai.
+The project does not set a maximum total number of journals or articles. It cannot bypass upstream provider restrictions, unavailable metadata, API quotas, rate limits, or pagination limits. In particular, this version uses OpenAlex public page pagination; OpenAlex may limit deep page access (commonly after 10,000 results for a query). A provider API key/cursor-based integration may be needed to go deeper. GARUDA and OAI-PMH availability depends on their current public endpoints and repository policies.
 
-## Keamanan data
-- Aplikasi tidak menjalankan `DROP TABLE`, `TRUNCATE`, atau reset database saat startup.
-- `init_db()` hanya membuat tabel yang belum ada; migrasi menambah kolom yang belum ada.
-- Jangan menekan tombol reset antrean kecuali memang ingin mengulang proses panen; tombol tersebut tidak menghapus artikel.
-- Buat backup Neon sebelum deployment besar.
+GitHub Actions also runs each job for a finite time. V9 therefore continues across scheduled/manual runs rather than running one process forever. The workflow is scheduled hourly and can also be started manually.
 
-## Sinkronisasi otomatis GitHub Actions
-Workflow menjalankan `python scripts/auto_sync.py`. Script menambahkan root repository ke `sys.path` sebelum mengimpor `config` dan `modules`, sehingga impor tetap berfungsi saat dijalankan dari folder `scripts/`.
+## Required GitHub Secrets
 
-## Pemeriksaan
-Semua file Python harus lolos `python -m compileall .`. Tes koneksi Neon dan tes HTTP ke penyedia metadata harus dilakukan di lingkungan deployment karena memerlukan kredensial/jaringan eksternal.
+- `DATABASE_URL` — PostgreSQL/Neon connection string (required).
+- `CROSSREF_MAILTO` — optional contact email for polite API usage.
+- `OPENALEX_MAILTO` — optional contact email.
 
-## Batasan
-Tidak ada cara menjamin bebas bug di semua kondisi runtime. Cakupan data bergantung pada ketersediaan API/katalog publik, ISSN valid, kebijakan rate-limit, dan endpoint OAI-PMH masing-masing jurnal.
+Do not commit credentials or `.env` files.
 
+## Deploy
 
-## JurnalScope V7 – Real-Time Dashboard
+1. Replace the repository files with the contents of this ZIP.
+2. Keep the existing GitHub repository Secrets, especially `DATABASE_URL`.
+3. Commit and push.
+4. Run **JurnalScope Auto Sync** from GitHub Actions once.
+5. Check the run summary and dashboard source statuses. A successful workflow run means the steps completed; it does not guarantee that a provider returned new records.
 
-- Statistik artikel tersimpan dan jurnal terindeks membaca hitungan langsung dari database setiap 5 detik.
-- Status Auto Sync, Crossref, dan OpenAlex diperiksa setiap 2 detik.
-- Pembaruan menggunakan `st.fragment`, sehingga hanya komponen dashboard terkait yang dirender ulang, bukan seluruh halaman.
-- Memerlukan Streamlit 1.37 atau lebih baru.
-- Jumlah statistik mencerminkan baris yang benar-benar tersimpan di PostgreSQL/SQLite, bukan jumlah hasil yang baru ditemukan.
+## Data semantics
 
-
-## V8 — High Volume Harvesting
-
-- GitHub Actions otomatis berjalan setiap jam (serta bisa dijalankan manual).
-- Crossref memproses hingga 10 jurnal per run, dengan anggaran maksimal 1.000 record per jurnal; batas ini dibagi ke ISSN/eISSN yang tersedia.
-- OpenAlex memproses hingga 10 sumber per run dan maksimal 5 halaman × 100 works per sumber.
-- OAI-PMH mencoba hingga 10 repositori per run, masing-masing maksimal 100 record per pemanggilan; token resumption disimpan per endpoint.
-- Checkpoint tetap digunakan agar proses dapat dilanjutkan. DOI tetap dinormalisasi dan disimpan melalui bulk upsert PostgreSQL.
-- Ringkasan Auto Sync mencatat total artikel dan jurnal yang benar-benar ada di database.
-
-**Target operasional, bukan jaminan:** 5.000 artikel baru per hari bergantung pada jumlah metadata yang tersedia, kelengkapan ISSN/endpoint, batas API, rate limit, dan waktu eksekusi. Nilai `saved_or_updated` dapat mencakup upsert terhadap DOI yang sudah ada; pertumbuhan bersih harus diukur dari selisih jumlah baris unik di PostgreSQL. Jalankan pemantauan beberapa hari sebelum menaikkan batas lebih jauh.
-
-
-## Perbaikan indikator status provider (V8.1)
-
-- Status Crossref dan OpenAlex sekarang ditulis saat mulai, selesai, sebagian berhasil, atau gagal.
-- Dashboard membedakan `BELUM PERNAH DIJALANKAN` dari proses yang benar-benar gagal atau sedang berjalan.
-- Jumlah artikel per provider dihitung dari metadata `articles.source` yang tersimpan di PostgreSQL, bukan dari teks status.
-- Auto Sync memakai status keseluruhan `OK`, `PARTIAL`, atau `ERROR`; kegagalan di dalam daftar hasil provider ikut ditandai sebagai parsial.
-- Polling dashboard tetap ringan dan tidak mengubah atau menghapus data artikel.
-
-Catatan: status `BERHASIL` menunjukkan proses job selesai tanpa error yang terdeteksi. Itu bukan jaminan bahwa provider memiliki artikel baru; angka tersimpan menunjukkan metadata yang saat ini mencantumkan provider tersebut. Uji koneksi deployment tetap perlu dilakukan setelah ZIP dipasang.
+Article rows are upserted by normalized DOI. Repeated records may update metadata without increasing the row count. OAI-PMH records without DOI use a deterministic fallback key based on title, year, and journal; verify these matches during quality review because non-DOI matching can occasionally merge similar records.
