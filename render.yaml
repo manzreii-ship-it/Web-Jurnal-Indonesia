@@ -1,0 +1,19 @@
+services:
+  - type: worker
+    name: jurnalscope-continuous-harvester
+    runtime: docker
+    dockerfilePath: ./Dockerfile.worker
+    dockerContext: .
+    plan: starter
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: CROSSREF_MAILTO
+        sync: false
+      - key: OPENALEX_MAILTO
+        sync: false
+      - key: HARVEST_INTERVAL_SECONDS
+        value: "300"
+      - key: WORKER_RETRY_SECONDS
+        value: "90"
