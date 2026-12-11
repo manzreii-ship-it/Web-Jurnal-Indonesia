@@ -34,13 +34,47 @@ import re, time
 LOCK_ID = 741920261211
 
 
+def _provider_state_key(name):
+    return {"crossref_harvest": "crossref", "openalex_harvest": "openalex"}.get(name)
+
+
+def _has_nested_errors(value):
+    if isinstance(value, dict):
+        if value.get("errors"):
+            return True
+        if any(isinstance(v, dict) and v.get("error") for v in value.values()):
+            return True
+        if any(isinstance(v, list) and any(isinstance(x, dict) and x.get("error") for x in v) for v in value.values()):
+            return True
+        if isinstance(value.get("details"), list) and any(isinstance(x, dict) and x.get("error") for x in value["details"]):
+            return True
+    if isinstance(value, list):
+        return any(isinstance(x, dict) and x.get("error") for x in value)
+    return False
+
+
 def run_step(name, fn, results):
+    provider = _provider_state_key(name)
+    started_at = datetime.now(timezone.utc).isoformat()
+    if provider:
+        set_sync_state(f"{provider}_auto_status", "RUNNING")
+        set_sync_state(f"{provider}_auto_last_run", started_at)
     try:
         value = fn()
-        results[name] = {"status": "ok", "result": value}
-        print(f"[{name}] OK: {value}")
+        partial = _has_nested_errors(value)
+        step_status = "partial" if partial else "ok"
+        results[name] = {"status": step_status, "result": value}
+        if provider:
+            set_sync_state(f"{provider}_auto_status", "PARTIAL" if partial else "OK")
+            set_sync_state(f"{provider}_auto_last_result", json.dumps(value, ensure_ascii=False, default=str)[:8000])
+            set_sync_state(f"{provider}_auto_last_finished", datetime.now(timezone.utc).isoformat())
+        print(f"[{name}] {step_status.upper()}: {value}")
     except Exception as exc:
         results[name] = {"status": "error", "error": str(exc)[:1000]}
+        if provider:
+            set_sync_state(f"{provider}_auto_status", "ERROR")
+            set_sync_state(f"{provider}_auto_last_error", str(exc)[:1000])
+            set_sync_state(f"{provider}_auto_last_finished", datetime.now(timezone.utc).isoformat())
         print(f"[{name}] ERROR: {exc}")
         traceback.print_exc()
 
@@ -103,6 +137,7 @@ def main():
 
     results = {}
     started = datetime.now(timezone.utc).isoformat()
+    set_sync_state("auto_sync_last_started", started)
     try:
         # Catalog discovery is bounded; checkpoints advance only on successful pages.
         run_step("garuda_catalog", lambda: sync_catalog_batch(garuda_pages=3, openalex_pages=2), results)
@@ -142,7 +177,8 @@ def main():
                    "database_totals": {"articles": article_total, "journal_sources": journal_total},
                    "daily_target_articles": 5000, "results": results}
         set_sync_state("auto_sync_last_run", json.dumps(summary, ensure_ascii=False))
-        set_sync_state("auto_sync_last_status", "ERROR" if any(x["status"] == "error" for x in results.values()) else "OK")
+        overall = "ERROR" if all(x["status"] == "error" for x in results.values()) else ("PARTIAL" if any(x["status"] != "ok" for x in results.values()) else "OK")
+        set_sync_state("auto_sync_last_status", overall)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         # Non-zero marks provider failures in GitHub Actions without losing successful sources.
         return 1 if any(x["status"] == "error" for x in results.values()) else 0
