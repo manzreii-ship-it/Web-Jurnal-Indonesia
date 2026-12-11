@@ -1,5 +1,5 @@
 from modules.common import *
-from modules.database import normalize_issn
+from modules.database import normalize_issn, get_sync_state, set_sync_state
 
 
 def import_openalex_journal_sources(max_pages=20, mailto=""):
