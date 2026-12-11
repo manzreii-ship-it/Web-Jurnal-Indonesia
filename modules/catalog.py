@@ -10,6 +10,13 @@ def sync_catalog_batch(garuda_start=1, garuda_pages=25, openalex_pages=20, mailt
     current_page = int(get_sync_state("garuda_next_page", "1") or "1")
     g_added, g_updated, g_scanned = import_garuda_pages(current_page, garuda_pages)
     set_sync_state("garuda_next_page", current_page + int(garuda_pages))
+
+    # Re-scan the OpenAlex source catalog after a completed pass so newly
+    # indexed Indonesian journals can enter the local catalog. This is a
+    # refresh cycle, not a fixed total-journal limit.
+    if get_sync_state("openalex_sources_status", "") == "DONE":
+        set_sync_state("openalex_sources_page", "1")
+        set_sync_state("openalex_sources_status", "")
     o_added, o_updated, o_scanned, o_more = import_openalex_journal_sources(openalex_pages, mailto)
     return {
         "garuda": (g_added, g_updated, g_scanned),
@@ -29,7 +36,7 @@ def harvest_catalog_crossref_batch(journal_limit=3, records_per_journal=100, mai
         return {"journals": 0, "records": 0, "done": True, "errors": []}
 
     last_id = int(get_sync_state("crossref_auto_last_journal_id", "0") or "0")
-    safe_limit = max(1, min(int(journal_limit), 10))
+    safe_limit = max(1, min(int(journal_limit), 25))
     safe_records = max(1, min(int(records_per_journal), 1000))
     started = time.monotonic()
     max_seconds = 50
