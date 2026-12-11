@@ -2,7 +2,7 @@ name: JurnalScope Auto Sync
 
 on:
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       CROSSREF_MAILTO: ${{ secrets.CROSSREF_MAILTO }}
@@ -36,5 +36,5 @@ jobs:
             echo "GitHub repository secret DATABASE_URL is missing."
             exit 1
           fi
-      - name: Run bounded metadata synchronization
+      - name: Run high-volume, checkpointed metadata synchronization
         run: python scripts/auto_sync.py
