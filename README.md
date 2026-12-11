@@ -1,22 +1,33 @@
 # JurnalScope V5 Modular
 
-V5 dibuat dari JurnalScope_V4_SPEED_FIXED.zip. Antarmuka Streamlit, fitur pencarian, katalog, sinkronisasi, pengambilan metadata manual/otomatis, statistik, riwayat, ekspor, retry HTTP, dan perbaikan V4 dipertahankan.
+Aplikasi Streamlit untuk pencarian dan pengumpulan metadata artikel/jurnal Indonesia.
 
 ## Struktur
-- `app.py`: entry point dan antarmuka Streamlit.
-- `config.py`: konfigurasi koneksi database, HTTP session, inisialisasi dan migrasi skema.
-- `modules/database.py`: normalisasi dan operasi penyimpanan, status sinkronisasi, riwayat.
-- `modules/search_articles.py`: pencarian artikel OpenAlex.
-- `modules/deduplication.py`: kunci deduplikasi dan pemeriksaan artikel.
-- `modules/catalog.py`: orkestrasi sinkronisasi katalog dan batch Crossref.
-- `scrapers/`: konektor Crossref, OAI-PMH, GARUDA, dan OpenAlex.
-- `modules/common.py`: dependensi runtime bersama agar seluruh modul memakai engine dan HTTP session yang sama.
+- `app.py`: antarmuka Streamlit.
+- `config.py`: satu SQLAlchemy engine, HTTP session, retry, dan inisialisasi skema.
+- `modules/database.py`: normalisasi, penyimpanan, riwayat, dan query database.
+- `modules/search_articles.py`: pencarian OpenAlex dan penyaringan duplikasi.
+- `modules/deduplication.py`: kunci deduplikasi lintas sumber.
+- `modules/catalog.py`: sinkronisasi katalog dan batch Crossref.
+- `scrapers/`: konektor GARUDA, OpenAlex, Crossref, dan OAI-PMH.
 
-## Menjalankan
-`pip install -r requirements.txt` lalu `streamlit run app.py`. Untuk deployment, atur `DATABASE_URL`/Streamlit secret `DATABASE_URL` ke Neon PostgreSQL yang sama. SQLite hanya fallback lokal.
+## Jalankan lokal
+1. `python -m pip install -r requirements.txt`
+2. Set environment `DATABASE_URL` ke PostgreSQL/Neon. Untuk uji lokal, SQLite dapat digunakan.
+3. `streamlit run app.py`
 
-## Penting
-Tidak ada proses reset atau penghapusan database. `init_db()` dan migrasi V4 tetap dipanggil. Jangan mengganti `DATABASE_URL` jika ingin memakai database Neon yang sudah digunakan V4. Simpan kredensial hanya di Secrets/environment, jangan commit.
+## Deploy GitHub/Streamlit Community Cloud
+**Penting:** upload isi folder ini ke root repository, sehingga `app.py`, `config.py`, `modules/`, `scrapers/`, dan `requirements.txt` berada sejajar di root. Jangan mengunggah folder induk sehingga aplikasi tertanam satu tingkat lebih dalam.
+Tambahkan `DATABASE_URL` di Streamlit App → Settings → Secrets. Jangan menaruh kredensial di GitHub.
 
-## Catatan modularisasi
-Fungsi V4 dipindahkan berdasarkan tanggung jawabnya dengan isi fungsi dipertahankan. `modules/common.py` menjadi lapisan dependensi bersama; file scraper mengimpor engine, session, helper, dan operasi database yang sama, bukan membuat koneksi database masing-masing.
+## Keamanan data
+- Aplikasi tidak menjalankan `DROP TABLE`, `TRUNCATE`, atau reset database saat startup.
+- `init_db()` hanya membuat tabel yang belum ada; migrasi menambah kolom yang belum ada.
+- Jangan menekan tombol reset antrean kecuali memang ingin mengulang proses panen; tombol tersebut tidak menghapus artikel.
+- Buat backup Neon sebelum deployment besar.
+
+## Pemeriksaan
+Semua file Python harus lolos `python -m compileall .`. Tes koneksi Neon dan tes HTTP ke penyedia metadata harus dilakukan di lingkungan deployment karena memerlukan kredensial/jaringan eksternal.
+
+## Batasan
+Tidak ada cara menjamin bebas bug di semua kondisi runtime. Cakupan data bergantung pada ketersediaan API/katalog publik, ISSN valid, kebijakan rate-limit, dan endpoint OAI-PMH masing-masing jurnal.

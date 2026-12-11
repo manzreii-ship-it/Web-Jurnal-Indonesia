@@ -73,7 +73,15 @@ input, textarea, select,
 st.markdown('<div class="hero"><h1>📚 JurnalScope V5 Modular</h1><p>Database metadata jurnal Indonesia · pencarian, kurasi sumber, dan ekspor</p></div>', unsafe_allow_html=True)
 
 from config import engine, get_with_retry, init_db, migrate_journal_sources, SESSION
-from modules import *
+# Explicit imports: each UI feature is bound to its owning module.
+from modules.database import (
+    normalize_doi, normalize_issn, format_crossref_issn,
+    save_search_history, query_df, get_sync_state, set_sync_state,
+)
+from modules.search_articles import search_indonesian_articles
+from modules.catalog import sync_catalog_batch, harvest_catalog_crossref_batch
+from scrapers.crossref import crossref_records
+from scrapers.oai_pmh import oai_records
 
 init_db()
 migrate_journal_sources()
