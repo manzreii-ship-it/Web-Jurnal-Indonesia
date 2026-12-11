@@ -1,6 +1,8 @@
-name: JurnalScope Manual Auto Sync
+name: JurnalScope Scheduled Harvesting
 
 on:
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -13,7 +15,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 12
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       CROSSREF_MAILTO: ${{ secrets.CROSSREF_MAILTO }}
@@ -34,5 +36,5 @@ jobs:
             echo "GitHub repository secret DATABASE_URL is missing."
             exit 1
           fi
-      - name: Run one checkpointed harvesting cycle
+      - name: Run one bounded checkpointed harvesting cycle
         run: python scripts/auto_sync.py
