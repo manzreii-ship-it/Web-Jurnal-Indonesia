@@ -44,8 +44,8 @@ def normalize_doi(value):
     except (TypeError, ValueError):
         pass
     doi = str(value).strip().lower()
-    doi = re.sub(r"^https?://(dx\\.)?doi\\.org/", "", doi)
-    doi = re.sub(r"^doi\\s*:\\s*", "", doi)
+    doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", doi)
+    doi = re.sub(r"^doi\s*:\s*", "", doi)
     doi = doi.strip().strip("<>\\\"' ")
     # DOI values copied with sentence punctuation should not create new keys.
     doi = doi.rstrip(".,;)")

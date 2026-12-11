@@ -1,5 +1,5 @@
 from modules.common import *
-from modules.database import get_existing_dois
+from modules.database import get_existing_dois, normalize_doi
 
 
 def reconstruct_abstract(inverted):
