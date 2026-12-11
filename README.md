@@ -38,3 +38,8 @@ Do not commit credentials or `.env` files.
 ## Data semantics
 
 Article rows are upserted by normalized DOI. Repeated records may update metadata without increasing the row count. OAI-PMH records without DOI use a deterministic fallback key based on title, year, and journal; verify these matches during quality review because non-DOI matching can occasionally merge similar records.
+
+
+## V11 — harvesting berkala tanpa Render Worker
+
+Workflow `.github/workflows/journalscope-auto-sync.yml` dijadwalkan setiap 15 menit. Lihat `GITHUB_ACTIONS_24_7_ALTERNATIVE.md` untuk setup secret DATABASE_URL, batas kuota, dan cara verifikasi. Ini bukan worker nonstop; jadwal dan durasi tetap tunduk pada batas GitHub Actions.
