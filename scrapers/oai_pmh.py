@@ -1,5 +1,5 @@
 from modules.common import *
-from modules.database import normalize_issn, normalize_doi, save_article, save_articles_batch
+from modules.database import normalize_issn, normalize_doi, save_article, save_articles_batch, get_sync_state, set_sync_state
 
 
 def oai_records(endpoint, max_records):
@@ -17,8 +17,11 @@ def oai_records(endpoint, max_records):
 
     # Preflight the endpoint so unsupported repositories fail with a useful
     # message instead of a confusing XML parsing error during harvesting.
+    import hashlib
+    endpoint_key = hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:20]
+    token_key = "oai_token_" + endpoint_key
     formats_response = get_with_retry(endpoint, params={"verb": "ListMetadataFormats"},
-                                      timeout=45, headers=headers)
+                                      timeout=15, headers=headers)
     try:
         formats_root = ET.fromstring(formats_response.content)
     except ET.ParseError as exc:
@@ -33,11 +36,12 @@ def oai_records(endpoint, max_records):
         offered = ", ".join(x for x in available if x) or "tidak terdeteksi"
         raise ValueError(f"Repositori tidak menyediakan metadataPrefix oai_dc. Format tersedia: {offered}.")
 
-    token = None
+    token = get_sync_state(token_key, "") or None
     processed = 0
-    while processed < int(max_records):
+    safe_limit = min(int(max_records), 100)
+    while processed < safe_limit:
         params = {"verb": "ListRecords", "metadataPrefix": "oai_dc"} if not token else {"verb": "ListRecords", "resumptionToken": token}
-        response = get_with_retry(endpoint, params=params, timeout=60, headers=headers)
+        response = get_with_retry(endpoint, params=params, timeout=15, headers=headers)
         try:
             root = ET.fromstring(response.content)
         except ET.ParseError as exc:
@@ -51,6 +55,7 @@ def oai_records(endpoint, max_records):
         records = root.findall(".//oai:record", ns)
         if not records and not root.find(".//oai:resumptionToken", ns):
             break
+        page_records = []
         for rec in records:
             dc = rec.find("oai:metadata/dc:dc", ns)
             if dc is None:
@@ -62,19 +67,19 @@ def oai_records(endpoint, max_records):
             doi_match = next((x for x in ids if "doi.org/" in x.lower() or x.lower().startswith("10.")), "")
             doi_value = re.sub(r"^https?://(dx\.)?doi\.org/", "", doi_match, flags=re.I)
             url_match = next((x for x in ids if x.startswith("http")), "")
-            save_article({
+            page_records.append({
                 "doi": doi_value, "title": titles[0] if titles else "",
                 "authors": "; ".join(creators),
                 "publication_year": int(year_match.group(0)) if year_match else None,
                 "journal": sources[0] if sources else "", "issn": "", "publisher": "",
                 "abstract": " ".join(desc), "article_url": url_match, "source": "OAI-PMH",
             })
-            processed += 1
-            if processed >= int(max_records):
-                break
+        processed += save_articles_batch(page_records)
         token_el = root.find(".//oai:resumptionToken", ns)
         token = token_el.text.strip() if token_el is not None and token_el.text else None
-        if not token or processed >= int(max_records):
+        if not token or processed >= safe_limit:
+            set_sync_state(token_key, "")
             break
-        time.sleep(0.5)
+        set_sync_state(token_key, token)
+        time.sleep(0.25)
     return processed

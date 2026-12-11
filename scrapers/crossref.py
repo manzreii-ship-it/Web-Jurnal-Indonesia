@@ -26,8 +26,10 @@ def crossref_records(issn, max_records, mailto):
     processed = 0
     use_fallback = get_sync_state("crossref_v2_mode_" + normalized, "journal") == "works_filter"
 
-    while processed < int(max_records):
-        batch = min(1000, int(max_records) - processed)
+    # Keep each Streamlit action bounded. One call fetches at most one small page;
+    # the cursor is persisted so the next click resumes without repeating data.
+    while processed < min(int(max_records), 100):
+        batch = min(100, int(max_records) - processed)
         params = {
             "rows": batch,
             "cursor": cursor,
@@ -41,7 +43,7 @@ def crossref_records(issn, max_records, mailto):
         if use_fallback:
             request_params["filter"] = f"issn:{crossref_issn},type:journal-article"
         try:
-            response = get_with_retry(url, params=request_params, headers=headers, timeout=60, attempts=4)
+            response = get_with_retry(url, params=request_params, headers=headers, timeout=12, attempts=1)
         except RuntimeError as exc:
             # Switch only once to the documented works filter. If that also
             # fails, preserve cursor and report the real upstream error.
@@ -65,6 +67,7 @@ def crossref_records(issn, max_records, mailto):
                 return str(value[0]).strip() if value and value[0] is not None else ""
             return str(value).strip() if value is not None else ""
 
+        page_records = []
         for item in items:
             title = first_value(item.get("title"))
             journal = first_value(item.get("container-title"))
@@ -85,15 +88,13 @@ def crossref_records(issn, max_records, mailto):
                 year = None
             abstract = re.sub(r"<[^>]+>", " ", item.get("abstract") or "")
             item_issn = first_value(item.get("ISSN")) or crossref_issn
-            save_article({
+            page_records.append({
                 "doi": item.get("DOI"), "title": title, "authors": authors,
                 "publication_year": year, "journal": journal, "issn": item_issn,
                 "publisher": item.get("publisher"), "abstract": abstract,
                 "article_url": item.get("URL"), "source": "Crossref",
             })
-            processed += 1
-            if processed >= int(max_records):
-                break
+        processed += save_articles_batch(page_records)
 
         next_cursor = payload.get("next-cursor")
         if not next_cursor or len(items) < batch:
