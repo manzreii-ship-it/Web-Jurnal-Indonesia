@@ -31,7 +31,11 @@ LOCK_ID = 741920261211
 
 
 def _provider_state_key(name):
-    return {"crossref_harvest": "crossref", "openalex_harvest": "openalex"}.get(name)
+    return {
+        "catalog_discovery": "catalog",
+        "crossref_harvest": "crossref",
+        "openalex_harvest": "openalex",
+    }.get(name)
 
 
 def _has_nested_errors(value):
