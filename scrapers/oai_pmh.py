@@ -77,9 +77,13 @@ def oai_records(endpoint, max_records):
         processed += save_articles_batch(page_records)
         token_el = root.find(".//oai:resumptionToken", ns)
         token = token_el.text.strip() if token_el is not None and token_el.text else None
-        if not token or processed >= safe_limit:
+        # Preserve the provider resumption token even when this run reaches its
+        # local batch budget. Clearing it here would restart from page one forever.
+        if not token:
             set_sync_state(token_key, "")
             break
         set_sync_state(token_key, token)
+        if processed >= safe_limit:
+            break
         time.sleep(0.25)
     return processed
