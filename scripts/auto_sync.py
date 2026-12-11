@@ -106,7 +106,7 @@ def _reset_openalex_cycle():
     set_sync_state("openalex_auto_status", "READY")
 
 
-def harvest_catalog_openalex_batch(source_limit=25, pages_per_source=5, mailto=""):
+def harvest_catalog_openalex_batch(source_limit=5, pages_per_source=2, mailto=""):
     last_id = int(get_sync_state("openalex_auto_last_journal_id", "0") or "0")
     with engine.connect() as conn:
         rows = conn.execute(text("""SELECT id,journal_title,openalex_id
@@ -147,7 +147,7 @@ def harvest_catalog_openalex_batch(source_limit=25, pages_per_source=5, mailto="
             "details": details}
 
 
-def harvest_oai_batch(source_limit=25, records_per_source=500):
+def harvest_oai_batch(source_limit=5, records_per_source=100):
     last_id = int(get_sync_state("oai_auto_last_journal_id", "0") or "0")
     with engine.connect() as conn:
         rows = conn.execute(text("""SELECT id,journal_title,oai_endpoint FROM journal_sources
@@ -191,10 +191,10 @@ def main():
     set_sync_state("auto_sync_last_started", started)
     try:
         # Discovery advances only when the entire discovery step succeeds.
-        run_step("catalog_discovery", lambda: sync_catalog_batch(garuda_pages=10, openalex_pages=10), results)
+        run_step("catalog_discovery", lambda: sync_catalog_batch(garuda_pages=2, openalex_pages=2), results)
         def crossref_step():
             result = harvest_catalog_crossref_batch(
-                journal_limit=25, records_per_journal=1000,
+                journal_limit=10, records_per_journal=500,
                 mailto=os.getenv("CROSSREF_MAILTO", ""))
             # A completed pass is not a permanent stop: reset cursors so the next
             # scheduled run can refresh metadata and discover newly deposited works.
@@ -204,8 +204,8 @@ def main():
             return result
         run_step("crossref_harvest", crossref_step, results)
         run_step("openalex_harvest", lambda: harvest_catalog_openalex_batch(
-            source_limit=25, pages_per_source=5, mailto=os.getenv("OPENALEX_MAILTO", "")), results)
-        run_step("oai_pmh", lambda: harvest_oai_batch(source_limit=25, records_per_source=500), results)
+            source_limit=5, pages_per_source=2, mailto=os.getenv("OPENALEX_MAILTO", "")), results)
+        run_step("oai_pmh", lambda: harvest_oai_batch(source_limit=5, records_per_source=100), results)
 
         with engine.connect() as conn:
             article_total = int(conn.execute(text("SELECT COUNT(*) FROM articles")).scalar() or 0)
