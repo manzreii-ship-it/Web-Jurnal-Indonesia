@@ -45,7 +45,7 @@ def run_step(name, fn, results):
         traceback.print_exc()
 
 
-def harvest_catalog_openalex_batch(source_limit=5, pages_per_source=2, mailto=""):
+def harvest_catalog_openalex_batch(source_limit=10, pages_per_source=5, mailto=""):
     """Harvest article metadata only from OpenAlex sources catalogued as Indonesian."""
     last_id = int(get_sync_state("openalex_auto_last_journal_id", "0") or "0")
     with engine.connect() as conn:
@@ -109,20 +109,21 @@ def main():
 
         # Crossref harvesting is restricted to ISSNs in the verified Indonesian catalog.
         run_step("crossref_harvest", lambda: harvest_catalog_crossref_batch(
-            journal_limit=5, records_per_journal=500,
+            journal_limit=10, records_per_journal=1000,
             mailto=os.getenv("CROSSREF_MAILTO", "")), results)
 
         # OpenAlex article ingestion uses the same verified Indonesian source catalog.
         run_step("openalex_harvest", lambda: harvest_catalog_openalex_batch(
-            source_limit=5, pages_per_source=2,
+            source_limit=10, pages_per_source=5,
             mailto=os.getenv("OPENALEX_MAILTO", "")), results)
 
-        # Process up to two registered OAI-PMH repositories per scheduled run.
+        # Process a larger rotating repository set. Each OAI endpoint keeps its
+        # own resumption token, so later hourly runs continue where possible.
         def oai_step():
             with engine.connect() as conn:
                 rows = conn.execute(text("""SELECT id, journal_title, oai_endpoint
                     FROM journal_sources WHERE COALESCE(oai_endpoint,'') <> ''
-                    ORDER BY id LIMIT 2""")).fetchall()
+                    ORDER BY id LIMIT 10""")).fetchall()
             out = []
             for row in rows:
                 try:
@@ -133,8 +134,13 @@ def main():
             return out
         run_step("oai_pmh", oai_step, results)
 
+        with engine.connect() as conn:
+            article_total = int(conn.execute(text("SELECT COUNT(*) FROM articles")).scalar() or 0)
+            journal_total = int(conn.execute(text("SELECT COUNT(*) FROM journal_sources")).scalar() or 0)
         finished = datetime.now(timezone.utc).isoformat()
-        summary = {"started_at": started, "finished_at": finished, "results": results}
+        summary = {"started_at": started, "finished_at": finished,
+                   "database_totals": {"articles": article_total, "journal_sources": journal_total},
+                   "daily_target_articles": 5000, "results": results}
         set_sync_state("auto_sync_last_run", json.dumps(summary, ensure_ascii=False))
         set_sync_state("auto_sync_last_status", "ERROR" if any(x["status"] == "error" for x in results.values()) else "OK")
         print(json.dumps(summary, ensure_ascii=False, indent=2))
