@@ -104,27 +104,52 @@ def render_live_metrics():
 
 @st.fragment(run_every="2s")
 def render_live_sync_status():
-    """Poll persisted sync states for lightweight near-real-time status updates."""
+    """Show actual provider execution states, not missing keys as fake data status."""
     try:
-        keys = ("auto_sync_last_status", "auto_sync_last_run", "crossref_auto_status", "openalex_auto_status")
+        keys = (
+            "auto_sync_last_status", "auto_sync_last_run", "auto_sync_last_started",
+            "crossref_auto_status", "crossref_auto_last_run", "crossref_auto_last_finished",
+            "openalex_auto_status", "openalex_auto_last_run", "openalex_auto_last_finished",
+        )
         params = {f"k{i}": key for i, key in enumerate(keys)}
         placeholders = ",".join(f":k{i}" for i in range(len(keys)))
         with engine.connect() as conn:
             rows = conn.execute(text(
                 f"SELECT state_key,state_value,updated_at FROM sync_state WHERE state_key IN ({placeholders})"
             ), params).fetchall()
+            source_counts = conn.execute(text("""
+                SELECT
+                    COALESCE(SUM(CASE WHEN lower(COALESCE(source,'')) LIKE '%crossref%' THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN lower(COALESCE(source,'')) LIKE '%openalex%' THEN 1 ELSE 0 END),0)
+                FROM articles
+            """)).first()
         state = {row[0]: (row[1], row[2]) for row in rows}
-        auto_status = state.get("auto_sync_last_status", ("BELUM ADA DATA", None))[0]
-        crossref_status = state.get("crossref_auto_status", ("BELUM ADA DATA", None))[0]
-        openalex_status = state.get("openalex_auto_status", ("BELUM ADA DATA", None))[0]
-        st.caption(
-            f"🟢 Live · Auto Sync: **{auto_status}** · Crossref: **{crossref_status}** · OpenAlex: **{openalex_status}**"
-        )
-        latest = [v[1] for v in state.values() if v[1]]
-        if latest:
-            st.caption(f"Pembaruan status terakhir: {max(latest)} · diperiksa otomatis setiap 2 detik")
-        else:
-            st.caption("Belum ada catatan sinkronisasi otomatis. Status akan muncul setelah proses pertama berjalan.")
+        counts = {"crossref": int(source_counts[0] or 0), "openalex": int(source_counts[1] or 0)}
+
+        def provider_label(name, count):
+            status = state.get(f"{name}_auto_status", (None, None))[0]
+            last = state.get(f"{name}_auto_last_finished", (None, None))[0] or state.get(f"{name}_auto_last_run", (None, None))[0]
+            if not status:
+                label = "BELUM PERNAH DIJALANKAN"
+            elif status == "RUNNING":
+                label = "SEDANG BERJALAN"
+            elif status == "ERROR":
+                label = "GAGAL"
+            elif status == "PARTIAL":
+                label = "SEBAGIAN BERHASIL"
+            else:
+                label = "BERHASIL"
+            stamp = f" · terakhir: {last}" if last else ""
+            return f"**{label}** · {count:,} artikel tersimpan{stamp}"
+
+        auto_status = state.get("auto_sync_last_status", (None, None))[0] or "BELUM PERNAH DIJALANKAN"
+        auto_run = state.get("auto_sync_last_started", (None, None))[0]
+        icon = "🟢" if auto_status == "OK" else ("🟡" if auto_status == "PARTIAL" else ("🔴" if auto_status == "ERROR" else "⚪"))
+        st.caption(f"{icon} Live · Auto Sync: **{auto_status}**" + (f" · terakhir mulai: {auto_run}" if auto_run else ""))
+        c1, c2 = st.columns(2)
+        c1.caption("Crossref: " + provider_label("crossref", counts.get("crossref", 0)))
+        c2.caption("OpenAlex: " + provider_label("openalex", counts.get("openalex", 0)))
+        st.caption("Status diperiksa otomatis setiap 2 detik. Jumlah dihitung dari kolom source PostgreSQL; satu artikel dapat mencantumkan lebih dari satu sumber sehingga hitungan sumber tidak selalu dapat dijumlahkan menjadi total artikel unik.")
     except Exception as exc:
         st.caption(f"Status sinkronisasi sementara tidak tersedia: {exc}")
 

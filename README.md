@@ -62,3 +62,14 @@ Tidak ada cara menjamin bebas bug di semua kondisi runtime. Cakupan data bergant
 - Ringkasan Auto Sync mencatat total artikel dan jurnal yang benar-benar ada di database.
 
 **Target operasional, bukan jaminan:** 5.000 artikel baru per hari bergantung pada jumlah metadata yang tersedia, kelengkapan ISSN/endpoint, batas API, rate limit, dan waktu eksekusi. Nilai `saved_or_updated` dapat mencakup upsert terhadap DOI yang sudah ada; pertumbuhan bersih harus diukur dari selisih jumlah baris unik di PostgreSQL. Jalankan pemantauan beberapa hari sebelum menaikkan batas lebih jauh.
+
+
+## Perbaikan indikator status provider (V8.1)
+
+- Status Crossref dan OpenAlex sekarang ditulis saat mulai, selesai, sebagian berhasil, atau gagal.
+- Dashboard membedakan `BELUM PERNAH DIJALANKAN` dari proses yang benar-benar gagal atau sedang berjalan.
+- Jumlah artikel per provider dihitung dari metadata `articles.source` yang tersimpan di PostgreSQL, bukan dari teks status.
+- Auto Sync memakai status keseluruhan `OK`, `PARTIAL`, atau `ERROR`; kegagalan di dalam daftar hasil provider ikut ditandai sebagai parsial.
+- Polling dashboard tetap ringan dan tidak mengubah atau menghapus data artikel.
+
+Catatan: status `BERHASIL` menunjukkan proses job selesai tanpa error yang terdeteksi. Itu bukan jaminan bahwa provider memiliki artikel baru; angka tersimpan menunjukkan metadata yang saat ini mencantumkan provider tersebut. Uji koneksi deployment tetap perlu dilakukan setelah ZIP dipasang.
