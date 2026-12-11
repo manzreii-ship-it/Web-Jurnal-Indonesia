@@ -25,6 +25,7 @@ from sqlalchemy import text
 from config import engine
 from modules.database import get_sync_state, set_sync_state, save_articles_batch
 from modules.catalog import sync_catalog_batch, harvest_catalog_crossref_batch
+from scrapers.openalex import harvest_openalex_source
 from scrapers.oai_pmh import oai_records
 from modules.common import get_with_retry
 from datetime import timedelta
@@ -44,47 +45,45 @@ def run_step(name, fn, results):
         traceback.print_exc()
 
 
-def crossref_recent_updates():
-    """Poll recently created Crossref records with a bounded, resumable cursor."""
-    today = datetime.now(timezone.utc).date().isoformat()
-    state_date = get_sync_state("crossref_recent_date", "")
-    cursor = get_sync_state("crossref_recent_cursor", "*") if state_date == today else "*"
-    mailto = os.getenv("CROSSREF_MAILTO", "").strip()
-    params = {
-        "filter": f"from-created-date:{(datetime.now(timezone.utc).date() - timedelta(days=2)).isoformat()},type:journal-article",
-        "rows": 1000, "cursor": cursor,
-        "sort": "created", "order": "desc",
-        "select": "DOI,title,author,published,created,container-title,ISSN,publisher,abstract,URL",
-    }
-    if mailto:
-        params["mailto"] = mailto
-    response = get_with_retry("https://api.crossref.org/works", params=params, timeout=25, attempts=2)
-    payload = response.json().get("message", {})
-    items = payload.get("items", []) or []
-    records = []
-    for item in items:
-        def first(v):
-            return str(v[0]).strip() if isinstance(v, list) and v and v[0] is not None else (str(v).strip() if v is not None and not isinstance(v, list) else "")
-        date_parts = ((item.get("published") or {}).get("date-parts") or (item.get("created") or {}).get("date-parts") or [[]])[0]
-        try: year = int(date_parts[0]) if date_parts else None
-        except (TypeError, ValueError): year = None
-        authors = "; ".join(" ".join(x for x in [a.get("given"), a.get("family")] if x) for a in (item.get("author") or []))
-        records.append({
-            "doi": item.get("DOI"), "title": first(item.get("title")), "authors": authors,
-            "publication_year": year, "journal": first(item.get("container-title")),
-            "issn": first(item.get("ISSN")), "publisher": item.get("publisher") or "",
-            "abstract": re.sub(r"<[^>]+>", " ", item.get("abstract") or ""),
-            "article_url": item.get("URL") or "", "source": "Crossref",
-        })
-    saved = save_articles_batch(records)
-    next_cursor = payload.get("next-cursor")
-    if next_cursor and len(items) >= 1000:
-        set_sync_state("crossref_recent_date", today)
-        set_sync_state("crossref_recent_cursor", next_cursor)
-    else:
-        set_sync_state("crossref_recent_date", today)
-        set_sync_state("crossref_recent_cursor", "*")
-    return {"fetched": len(items), "saved_or_updated": saved, "has_more": bool(next_cursor and len(items) >= 1000)}
+def harvest_catalog_openalex_batch(source_limit=5, pages_per_source=2, mailto=""):
+    """Harvest article metadata only from OpenAlex sources catalogued as Indonesian."""
+    last_id = int(get_sync_state("openalex_auto_last_journal_id", "0") or "0")
+    with engine.connect() as conn:
+        rows = conn.execute(text("""SELECT id,journal_title,openalex_id
+            FROM journal_sources
+            WHERE id>:last_id AND COALESCE(openalex_id,'')<>''
+              AND (source_country='ID' OR country_note='Indonesia')
+            ORDER BY id LIMIT :lim"""),
+            {"last_id": last_id, "lim": max(1, min(int(source_limit), 10))}).fetchall()
+    if not rows:
+        set_sync_state("openalex_auto_status", "DONE")
+        return {"sources": 0, "fetched": 0, "saved_or_updated": 0, "done": True, "details": []}
+
+    details = []
+    fetched = saved = completed = 0
+    for row in rows:
+        try:
+            result = harvest_openalex_source(row.openalex_id, max_pages=pages_per_source, mailto=mailto)
+            details.append({"journal": row.journal_title, **result})
+            fetched += int(result.get("fetched", 0))
+            saved += int(result.get("saved_or_updated", 0))
+            warning = result.get("warning", "")
+            # Deep paging beyond the public 10,000-row limit is explicitly
+            # recorded and skipped rather than looping on an unreachable page.
+            if result.get("done") or warning:
+                set_sync_state("openalex_auto_last_journal_id", row.id)
+                completed += 1
+            else:
+                # Keep the same journal as the next checkpoint; its page state
+                # has already been persisted by the scraper.
+                break
+        except Exception as exc:
+            details.append({"journal": row.journal_title, "error": str(exc)[:500]})
+            break
+
+    next_id = int(get_sync_state("openalex_auto_last_journal_id", "0") or "0")
+    return {"sources": completed, "fetched": fetched, "saved_or_updated": saved,
+            "done": False, "next_journal_id": next_id, "details": details}
 
 
 def main():
@@ -92,10 +91,13 @@ def main():
         print("FATAL: scheduled auto-sync requires PostgreSQL/Neon; SQLite is not supported here.")
         return 2
 
-    with engine.connect() as conn:
-        locked = bool(conn.execute(text("SELECT pg_try_advisory_lock(:id)"), {"id": LOCK_ID}).scalar())
-        conn.commit()
+    # A PostgreSQL advisory lock is session-scoped. Keep this exact connection
+    # checked out for the entire run and release the lock on the same session.
+    lock_conn = engine.connect()
+    locked = bool(lock_conn.execute(text("SELECT pg_try_advisory_lock(:id)"), {"id": LOCK_ID}).scalar())
+    lock_conn.commit()
     if not locked:
+        lock_conn.close()
         print("Another JurnalScope sync is already running; this run exits safely.")
         return 0
 
@@ -105,12 +107,15 @@ def main():
         # Catalog discovery is bounded; checkpoints advance only on successful pages.
         run_step("garuda_catalog", lambda: sync_catalog_batch(garuda_pages=3, openalex_pages=2), results)
 
-        # Continue the bounded Crossref ISSN harvest. Each run is limited to
-        # three journal sources and at most 100 records per source.
-        run_step("crossref_recent_updates", crossref_recent_updates, results)
+        # Crossref harvesting is restricted to ISSNs in the verified Indonesian catalog.
         run_step("crossref_harvest", lambda: harvest_catalog_crossref_batch(
-            journal_limit=3, records_per_journal=100,
+            journal_limit=5, records_per_journal=500,
             mailto=os.getenv("CROSSREF_MAILTO", "")), results)
+
+        # OpenAlex article ingestion uses the same verified Indonesian source catalog.
+        run_step("openalex_harvest", lambda: harvest_catalog_openalex_batch(
+            source_limit=5, pages_per_source=2,
+            mailto=os.getenv("OPENALEX_MAILTO", "")), results)
 
         # Process up to two registered OAI-PMH repositories per scheduled run.
         def oai_step():
@@ -136,9 +141,11 @@ def main():
         # Non-zero marks provider failures in GitHub Actions without losing successful sources.
         return 1 if any(x["status"] == "error" for x in results.values()) else 0
     finally:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT pg_advisory_unlock(:id)"), {"id": LOCK_ID})
-            conn.commit()
+        try:
+            lock_conn.execute(text("SELECT pg_advisory_unlock(:id)"), {"id": LOCK_ID})
+            lock_conn.commit()
+        finally:
+            lock_conn.close()
 
 
 if __name__ == "__main__":
