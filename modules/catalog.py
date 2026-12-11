@@ -1,5 +1,5 @@
 from modules.common import *
-from modules.database import get_sync_state, set_sync_state
+from modules.database import get_sync_state, set_sync_state, normalize_issn, format_crossref_issn
 from scrapers.garuda import import_garuda_pages
 from scrapers.openalex import import_openalex_journal_sources
 from scrapers.crossref import crossref_records
