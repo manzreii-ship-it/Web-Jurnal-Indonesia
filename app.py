@@ -12,7 +12,7 @@ import streamlit as st
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
-st.set_page_config(page_title="JurnalScope V5 Modular", page_icon="📚", layout="wide")
+st.set_page_config(page_title="JurnalScope V7 Real-Time", page_icon="📚", layout="wide")
 
 st.markdown("""
 <style>
@@ -70,7 +70,7 @@ input, textarea, select,
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="hero"><h1>📚 JurnalScope V5 Modular</h1><p>Database metadata jurnal Indonesia · pencarian, kurasi sumber, dan ekspor</p></div>', unsafe_allow_html=True)
+st.markdown('<div class="hero"><h1>📚 JurnalScope V7 Real-Time Dashboard</h1><p>Database metadata jurnal Indonesia · pencarian, kurasi sumber, dan ekspor</p></div>', unsafe_allow_html=True)
 
 from config import engine, get_with_retry, init_db, migrate_journal_sources, SESSION
 # Explicit imports: each UI feature is bound to its owning module.
@@ -87,14 +87,50 @@ init_db()
 migrate_journal_sources()
 
 
-with engine.connect() as conn:
-    total = conn.execute(text("SELECT COUNT(*) FROM articles")).scalar() or 0
-    sources_total = conn.execute(text("SELECT COUNT(*) FROM journal_sources")).scalar() or 0
+@st.fragment(run_every="5s")
+def render_live_metrics():
+    """Refresh only the database counters; do not rerun the whole Streamlit page."""
+    try:
+        with engine.connect() as conn:
+            total = conn.execute(text("SELECT COUNT(*) FROM articles")).scalar() or 0
+            sources_total = conn.execute(text("SELECT COUNT(*) FROM journal_sources")).scalar() or 0
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Artikel tersimpan", f"{total:,}")
+        m2.metric("Jurnal terindeks lokal", f"{sources_total:,}")
+        m3.metric("Database", "PostgreSQL" if engine.dialect.name == "postgresql" else "SQLite lokal")
+    except Exception as exc:
+        st.warning(f"Statistik belum dapat diperbarui: {exc}")
 
-m1, m2, m3 = st.columns(3)
-m1.metric("Artikel tersimpan", f"{total:,}")
-m2.metric("Jurnal terindeks lokal", f"{sources_total:,}")
-m3.metric("Database", "PostgreSQL" if engine.dialect.name == "postgresql" else "SQLite lokal")
+
+@st.fragment(run_every="2s")
+def render_live_sync_status():
+    """Poll persisted sync states for lightweight near-real-time status updates."""
+    try:
+        keys = ("auto_sync_last_status", "auto_sync_last_run", "crossref_auto_status", "openalex_auto_status")
+        params = {f"k{i}": key for i, key in enumerate(keys)}
+        placeholders = ",".join(f":k{i}" for i in range(len(keys)))
+        with engine.connect() as conn:
+            rows = conn.execute(text(
+                f"SELECT state_key,state_value,updated_at FROM sync_state WHERE state_key IN ({placeholders})"
+            ), params).fetchall()
+        state = {row[0]: (row[1], row[2]) for row in rows}
+        auto_status = state.get("auto_sync_last_status", ("BELUM ADA DATA", None))[0]
+        crossref_status = state.get("crossref_auto_status", ("BELUM ADA DATA", None))[0]
+        openalex_status = state.get("openalex_auto_status", ("BELUM ADA DATA", None))[0]
+        st.caption(
+            f"🟢 Live · Auto Sync: **{auto_status}** · Crossref: **{crossref_status}** · OpenAlex: **{openalex_status}**"
+        )
+        latest = [v[1] for v in state.values() if v[1]]
+        if latest:
+            st.caption(f"Pembaruan status terakhir: {max(latest)} · diperiksa otomatis setiap 2 detik")
+        else:
+            st.caption("Belum ada catatan sinkronisasi otomatis. Status akan muncul setelah proses pertama berjalan.")
+    except Exception as exc:
+        st.caption(f"Status sinkronisasi sementara tidak tersedia: {exc}")
+
+
+render_live_metrics()
+render_live_sync_status()
 
 tab_search, tab_sources, tab_ingest, tab_stats, tab_history, tab_about = st.tabs(["🔎 Cari & Unduh", "📚 Katalog (otomatis)", "⚙️ Pengaturan lanjutan", "📊 Statistik", "🕘 Riwayat", "ℹ️ Tentang"])
 

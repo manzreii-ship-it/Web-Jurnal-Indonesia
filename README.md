@@ -41,3 +41,24 @@ Semua file Python harus lolos `python -m compileall .`. Tes koneksi Neon dan tes
 
 ## Batasan
 Tidak ada cara menjamin bebas bug di semua kondisi runtime. Cakupan data bergantung pada ketersediaan API/katalog publik, ISSN valid, kebijakan rate-limit, dan endpoint OAI-PMH masing-masing jurnal.
+
+
+## JurnalScope V7 – Real-Time Dashboard
+
+- Statistik artikel tersimpan dan jurnal terindeks membaca hitungan langsung dari database setiap 5 detik.
+- Status Auto Sync, Crossref, dan OpenAlex diperiksa setiap 2 detik.
+- Pembaruan menggunakan `st.fragment`, sehingga hanya komponen dashboard terkait yang dirender ulang, bukan seluruh halaman.
+- Memerlukan Streamlit 1.37 atau lebih baru.
+- Jumlah statistik mencerminkan baris yang benar-benar tersimpan di PostgreSQL/SQLite, bukan jumlah hasil yang baru ditemukan.
+
+
+## V8 — High Volume Harvesting
+
+- GitHub Actions otomatis berjalan setiap jam (serta bisa dijalankan manual).
+- Crossref memproses hingga 10 jurnal per run, dengan anggaran maksimal 1.000 record per jurnal; batas ini dibagi ke ISSN/eISSN yang tersedia.
+- OpenAlex memproses hingga 10 sumber per run dan maksimal 5 halaman × 100 works per sumber.
+- OAI-PMH mencoba hingga 10 repositori per run, masing-masing maksimal 100 record per pemanggilan; token resumption disimpan per endpoint.
+- Checkpoint tetap digunakan agar proses dapat dilanjutkan. DOI tetap dinormalisasi dan disimpan melalui bulk upsert PostgreSQL.
+- Ringkasan Auto Sync mencatat total artikel dan jurnal yang benar-benar ada di database.
+
+**Target operasional, bukan jaminan:** 5.000 artikel baru per hari bergantung pada jumlah metadata yang tersedia, kelengkapan ISSN/endpoint, batas API, rate limit, dan waktu eksekusi. Nilai `saved_or_updated` dapat mencakup upsert terhadap DOI yang sudah ada; pertumbuhan bersih harus diukur dari selisih jumlah baris unik di PostgreSQL. Jalankan pemantauan beberapa hari sebelum menaikkan batas lebih jauh.
