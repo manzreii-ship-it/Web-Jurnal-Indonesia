@@ -8,6 +8,14 @@ import os
 import sys
 import traceback
 from datetime import datetime, timezone
+from pathlib import Path
+
+# GitHub Actions executes this file as `python scripts/auto_sync.py`, which
+# puts scripts/ (not the repository root) at sys.path[0]. Add the project root
+# so imports such as `config` and `modules.*` resolve consistently.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 if not os.getenv("DATABASE_URL"):
     print("FATAL: DATABASE_URL environment variable is required; refusing to use a new SQLite database.")
