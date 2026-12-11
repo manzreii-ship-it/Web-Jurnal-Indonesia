@@ -24,7 +24,7 @@ engine = get_engine(DB_URL)
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "JurnalScope/4.4 (+public academic metadata harvester)"})
 
-def get_with_retry(url, *, params=None, headers=None, timeout=40, attempts=4):
+def get_with_retry(url, *, params=None, headers=None, timeout=20, attempts=2):
     """GET with bounded backoff; include upstream status/body in actionable errors."""
     last_error = None
     for attempt in range(attempts):
@@ -41,7 +41,7 @@ def get_with_retry(url, *, params=None, headers=None, timeout=40, attempts=4):
                     f"{_clean_text(response.text)[:500]}"
                 )
                 if attempt < attempts - 1:
-                    time.sleep(wait)
+                    time.sleep(min(wait, 5))
                     continue
                 break
             if response.status_code >= 400:
@@ -51,7 +51,7 @@ def get_with_retry(url, *, params=None, headers=None, timeout=40, attempts=4):
         except requests.RequestException as exc:
             last_error = exc
             if attempt < attempts - 1:
-                time.sleep(min(20, 2 ** attempt))
+                time.sleep(min(5, 2 ** attempt))
     raise RuntimeError(f"Permintaan ke sumber data gagal setelah {attempts} percobaan: {last_error}")
 
 def init_db():

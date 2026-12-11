@@ -176,13 +176,13 @@ with tab_sources:
     st.markdown("**Konektor katalog aktif:** GARUDA dan OpenAlex (jurnal dengan negara sumber Indonesia). Data yang cocok berdasarkan ISSN digabung agar tidak menumpuk duplikat.")
     with st.expander("⚙️ Sinkronisasi katalog otomatis", expanded=True):
         st.caption("Sinkronisasi berjalan bertahap untuk menghindari timeout hosting. Kamu tidak perlu memilih jurnal atau mengisi ISSN; cukup jalankan batch berikutnya sampai katalog selesai.")
-        batch_size = st.selectbox("Ukuran batch otomatis", [10, 25, 50, 75, 100], index=2)
+        batch_size = st.selectbox("Ukuran batch otomatis", [3, 5, 10], index=1)
         oa_mailto = st.text_input("Email kontak OpenAlex (opsional)", placeholder="email-kontak@example.com")
         st.caption("Posisi sinkronisasi disimpan otomatis di database. Setiap klik melanjutkan dari posisi terakhir.")
         if st.button("🌐 Sinkronkan / lanjutkan semua katalog", type="primary"):
             try:
                 progress = st.progress(0, text="Mengambil katalog GARUDA dan OpenAlex...")
-                result = sync_catalog_batch(1, int(batch_size), 20, oa_mailto.strip())
+                result = sync_catalog_batch(1, int(batch_size), 3, oa_mailto.strip())
                 progress.progress(100, text="Batch sinkronisasi selesai")
                 ga, gu, gs = result["garuda"]
                 oa, ou, oscan, more = result["openalex"]
@@ -205,8 +205,8 @@ with tab_sources:
 with tab_ingest:
     st.subheader("Pengambilan metadata otomatis")
     st.caption("Tidak perlu memilih jurnal satu per satu. Sistem mengambil metadata Crossref dari jurnal katalog yang memiliki ISSN/E-ISSN, dengan batch kecil dan posisi lanjut tersimpan.")
-    auto_limit = st.selectbox("Jumlah jurnal per batch", [5, 10, 25, 50], index=3, key="auto_journal_limit")
-    auto_records = st.selectbox("Batas artikel per jurnal per batch", [50, 100, 250, 500, 1000, 1500, 2000, 2500], index=7, key="auto_records_limit")
+    auto_limit = st.selectbox("Jumlah jurnal per batch", [1, 2, 3], index=2, key="auto_journal_limit")
+    auto_records = st.selectbox("Batas artikel per jurnal per batch", [25, 50, 100], index=2, key="auto_records_limit")
     auto_mailto = st.text_input("Email kontak Crossref (opsional)", key="auto_crossref_mailto", placeholder="email-kontak@example.com")
     if st.button("🚀 Ambil metadata otomatis dari katalog", type="primary"):
         try:
@@ -215,7 +215,11 @@ with tab_ingest:
             if result["done"]:
                 st.success("Semua jurnal katalog yang memiliki ISSN/E-ISSN sudah mencapai akhir antrean Crossref.")
             else:
-                st.success(f"Batch selesai: {result['journals']} jurnal diproses, {result['records']:,} metadata baru/diproses. Tekan lagi untuk melanjutkan batch berikutnya.")
+                st.success(f"Batch selesai: {result['journals']} jurnal diproses, {result['records']:,} metadata diproses. Tekan lagi untuk melanjutkan batch berikutnya.")
+                if result.get("errors"):
+                    st.warning("Sebagian sumber gagal dan tidak dilewati: " + " | ".join(result["errors"]))
+                if result.get("time_limited"):
+                    st.info("Batch dihentikan aman karena batas waktu. Klik lagi untuk melanjutkan dari jurnal terakhir yang berhasil.")
             st.rerun()
         except Exception as e:
             st.error(f"Pengambilan otomatis gagal: {e}")
